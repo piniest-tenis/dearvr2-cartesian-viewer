@@ -12,7 +12,7 @@ const { State } = require('./state');
 const { Config } = require('./config');
 const { SceneModel } = require('./scene-model');
 const { CommandChannel } = require('./command-channel');
-const { previewFromPositions } = require('./bake-engine');
+const { previewFromPositions, bake } = require('./bake-engine');
 const { sanitizeInt } = require('./util');
 
 // --- CLI args ---
@@ -98,6 +98,17 @@ function broadcastPreview() {
   broadcast({ type: 'preview', listener: listenerConfig, ...preview });
 }
 
+// Capture each object's world path into the scene model once (first seen).
+// Prevents re-bake accumulation (D12): world paths are never re-derived from baked output.
+function syncSceneModelFromState() {
+  for (const [id, o] of state.objects) {
+    const obj = sceneModel.ensureObject(id, o.label);
+    if (!obj.world || obj.world.length === 0) {
+      sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
+    }
+  }
+}
+
 // Coalesced, latest-per-object updates per client.
 function queueUpdate(id) {
   const o = state.objects.get(id);
@@ -152,6 +163,16 @@ wss.on('connection', (ws) => {
       }
       sceneModel.save();
       broadcastPreview();
+    } else if (msg.type === 'apply') {
+      syncSceneModelFromState();
+      const result = bake(sceneModel);
+      const objects = {};
+      for (const [id, o] of Object.entries(result.objects)) {
+        if (o.points && o.points.length) objects[id] = o.points;
+      }
+      const cmd = commandChannel.send('bake', { objects });
+      log(`apply: ${Object.keys(objects).length} object(s) -> command #${cmd.commandId}`);
+      broadcast({ type: 'bake-status', commandId: cmd.commandId, objectCount: Object.keys(objects).length });
     }
   });
 

@@ -57,10 +57,15 @@ function listenerFrame(eye, target) {
   return { right, up, forward };
 }
 
-// world -> listener (inverse transform). dearVR = Rᵀ · (world − P).
+// world -> listener (inverse transform). dearVR = center + Rᵀ · (world − P).
+// The center [0.5,0.5,0.5] maps the listener-relative offset back to DearVR 0-1 space.
 function toListener(frame, pos, world) {
   const d = sub(world, pos);
-  return [dot(frame.right, d), dot(frame.up, d), dot(frame.forward, d)];
+  return [
+    0.5 + dot(frame.right, d),
+    0.5 + dot(frame.up, d),
+    0.5 + dot(frame.forward, d)
+  ];
 }
 
 // ---- listener target path ----

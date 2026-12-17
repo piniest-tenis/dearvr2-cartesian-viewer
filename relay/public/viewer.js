@@ -348,6 +348,13 @@ offsetX.addEventListener('input', onOffsetChange);
 offsetY.addEventListener('input', onOffsetChange);
 offsetZ.addEventListener('input', onOffsetChange);
 
+const applyBtn = document.getElementById('apply-btn');
+const bakeStatus = document.getElementById('bake-status');
+applyBtn.addEventListener('click', () => {
+  sendWs({ type: 'apply' });
+  bakeStatus.textContent = 'bake written — run dearvr-writeback.lua in Reaper';
+});
+
 function populateAnchorSelect(anchorId) {
   const cur = anchorSelect.value;
   anchorSelect.innerHTML = '<option value="">(none)</option>';
@@ -504,6 +511,7 @@ function connect() {
     else if (m.type === 'object') handleObject(m);
     else if (m.type === 'bridge') handleBridge(m);
     else if (m.type === 'preview') handlePreview(m);
+    else if (m.type === 'bake-status') handleBakeStatus(m);
   };
 
   ws.onclose = () => {
@@ -588,6 +596,10 @@ function handleBridge(b) {
 function handlePreview(m) {
   if (m.listener) listenerConfig = m.listener;
   updateGhosts(m);
+}
+
+function handleBakeStatus(m) {
+  bakeStatus.textContent = `command #${m.commandId} — ${m.objectCount} object(s). Run dearvr-writeback.lua in Reaper.`;
 }
 
 // ---------------------------------------------------------------------------

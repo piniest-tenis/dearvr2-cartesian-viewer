@@ -36,11 +36,11 @@ function check(name, cond) {
 }
 
 // Clock (scene-fixed) at [0.6,0.5,0.5], listener at [0.5,0.5,0] facing +Z.
-//   d = [0.1, 0, 0.5]; dearVR = [0.1, 0, 0.5]
+//   offset = [0.1, 0, 0.5]; dearVR = 0.5 + [0.1, 0, 0.5] = [0.6, 0.5, 1.0]
 const clock = result.objects['{clock}'].points[0];
-check('clock X = 0.1', Math.abs(clock.x - 0.1) < 1e-6);
-check('clock Y = 0', Math.abs(clock.y) < 1e-6);
-check('clock Z = 0.5', Math.abs(clock.z - 0.5) < 1e-6);
+check('clock X = 0.6', Math.abs(clock.x - 0.6) < 1e-6);
+check('clock Y = 0.5', Math.abs(clock.y - 0.5) < 1e-6);
+check('clock Z = 1.0', Math.abs(clock.z - 1.0) < 1e-6);
 
 // Ride (fluid-ride) is untouched.
 const ride = result.objects['{ride}'].points[0];
@@ -48,10 +48,10 @@ check('ride X = 0.7 (untouched)', Math.abs(ride.x - 0.7) < 1e-6);
 check('ride Y = 0.5 (untouched)', Math.abs(ride.y - 0.5) < 1e-6);
 check('ride Z = 0.5 (untouched)', Math.abs(ride.z - 0.5) < 1e-6);
 
-// Anchor (tracked-anchor) flattens to the constant offset [0, 0, 0.5].
+// Anchor (tracked-anchor) flattens to the constant offset: 0.5 + [0, 0, 0.5] = [0.5, 0.5, 1.0]
 const fipa = result.objects['{fipa}'].points[0];
-check('anchor X = 0 (offset)', Math.abs(fipa.x) < 1e-6);
-check('anchor Z = 0.5 (offset)', Math.abs(fipa.z - 0.5) < 1e-6);
+check('anchor X = 0.5 (offset)', Math.abs(fipa.x - 0.5) < 1e-6);
+check('anchor Z = 1.0 (offset)', Math.abs(fipa.z - 1.0) < 1e-6);
 
 // Finite guard: NaN world -> skipped.
 sm.ensureObject('{bad}', 'Bad');
