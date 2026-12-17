@@ -14,10 +14,10 @@ The monitor (v1) makes every dearVR object visible in one shared 3D scene, but d
 objects while characters move — there is no listener to move; the only way to realize it is to
 rewrite every object's dearVR automation as the inverse of the listener's motion.
 
-**This feature turns the tool into a scene coordinator:** it maintains a virtual listener, lets it
-track a character (or a group centroid), and **bakes each object's dearVR automation** so the
-scene stays coherent — fixed objects stay world-fixed, moving characters keep their world paths,
-and the listener's facing is always sensible.
+**This feature turns the tool into a scene coordinator:** it maintains a virtual listener (whose
+path is **authored on the Listener track**), and **bakes each object's dearVR automation** so the
+scene stays coherent — fixed objects stay world-fixed, dynamic objects move freely, and tracked
+objects ride the listener at a fixed offset.
 
 ---
 
@@ -25,10 +25,10 @@ and the listener's facing is always sensible.
 
 ### Goals
 
-- One virtual **listener** with position + orientation over time.
+- One virtual **listener** with position + orientation over time (path authored on the Listener track).
 - **Objects** = top-level dearVR instances only; nested child instances are ignored.
-- Per-object **modes** controlling how each object responds to listener movement.
-- **Track** a character or group centroid (keyframed offset, look-at facing).
+- Per-object **status** — fixed / dynamic / tracked-single (fixed = world-pinned, dynamic = free,
+  tracked-single = bound to the listener at a fixed offset).
 - **Bake** — write each object's dearVR automation as the inverse listener transform, over the
   listener's active span only.
 - **Preview then commit** (single undoable Reaper step).
@@ -36,7 +36,7 @@ and the listener's facing is always sensible.
 ### Non-Goals (v1)
 
 - No parent/child transforms (nested dearVR ignored).
-- No authored listener *facing* curve (facing is derived look-at).
+- No authored listener *facing* curve (facing is derived from the listener's direction of motion).
 - No real-time drag-to-bake (bake is a preview-then-commit action).
 - No Ableton support (Reaper only, consistent with v1).
 
@@ -59,46 +59,44 @@ dearVR automation so the scene is coherent.
 
 ### Object modes
 
+Per-object status, assigned in the viewer (click objects to multi-select, then set their status):
+
 | Mode | `world_i(t)` | Bake behavior |
 | --- | --- | --- |
-| **scene-fixed** (default) | constant (pinned) | dearVR automation GENERATED to keep it world-fixed |
-| **fluid, preserve-world-path** | its existing Reaper automation | re-baked (inverse listener) so its world path is preserved |
-| **fluid, ride-listener** | its dearVR automation is left untouched | moves WITH the listener on top of its own motion |
-| **tracked anchor** | ground-truth input | baked to a **constant** (the offset) within the span |
+| **fixed** *(default)* | constant (pinned) | dearVR automation GENERATED = `R⁻¹·(world_i − P)` to hold it world-fixed |
+| **dynamic** | its authored Reaper automation | untouched — moves freely, not bound to the listener |
+| **tracked-single** | `P + R·offset_i` (listener-local) | dearVR = `center + offset_i` (a constant) |
 
-`fluid` objects carry a per-object flag choosing preserve-world-path vs ride-listener.
+- **fixed** — the object is pinned in the world; the bake writes automation that moves opposite the
+  listener so it holds its world position.
+- **dynamic** — the object's dearVR automation is left exactly as authored (moves freely).
+- **tracked-single** — the object is bound to the listener at a fixed, per-object, **listener-local**
+  offset (rotates with the listener's facing). Multiple tracked singles each carry their own offset.
+  Because dearVR is already listener-relative, a tracked object's automation is a constant = its offset.
 
 ---
 
 ## 4. Listener Motion
 
-- **Primary:** the listener **tracks** a character or a **group centroid**, with a **keyframed
-  offset** (the offset is itself a curve over time) and **facing = look-at the anchor** (derived,
-  never authored).
-- **Secondary (rare):** an independently authored path.
-- **Group tracking** = the **centroid** of the tracked characters (top-level objects; children are
-  not members). Members that are stale/muted are excluded from the centroid.
+- The listener path is **authored on the Listener track** (its dearVR X/Y/Z automation). There is no
+  "listener follows an object" mode — the listener is the source of motion, and objects bind to it.
+- **Facing = direction of motion** (velocity-derived, never authored). Degenerate (zero velocity)
+  falls back to the last facing, then world −Z.
+- **Group/centroid tracking is removed** — objects never drive the listener.
 
 ### Listener track
 
-The listener path lives on a dedicated **"Listener" track** holding a dearVR instance used purely
-as a position marker (its X/Y/Z = `P_listener`). The tool reads this track as the listener path and
-writes the derived path into it when tracking, so the listener is a first-class, visible, editable
-Reaper track. Facing is derived (look-at) at bake time; no rotation lanes in v1.
-
-### Tracking toggle
-
-The tracking *decision* (what to track, offset, on/off) is tool-side state. Its *effect* is
-materialized in the listener track: turning tracking off freezes the listener track at its current
-path, which then behaves as ordinary authored automation.
+The listener path lives on a dedicated **"Listener" track** holding a dearVR instance used purely as
+a position marker (its X/Y/Z = `P_listener`). The tool reads this track's automation envelope as the
+listener path, so the listener is a first-class, visible, editable Reaper track. Facing is derived
+(velocity) at bake time; no rotation lanes in v1.
 
 ### Edge definitions
 
-- **Active span** = the union of the anchor's motion span and the offset-keyframe span (so
-  offset-only motion over a stationary anchor still counts as active).
-- **Degenerate facing** (anchor within epsilon of the listener, or vertical): fall back to holding
-  the last facing, then world −Z.
-- **Steps/discontinuities** in the source path are rejected (warn) or clamped to a max rate.
+- **Active span** = the listener path's time span (its automation envelope). Tracks are untouched
+  outside it.
+- **Degenerate facing** (zero velocity): fall back to holding the last facing, then world −Z.
+- **Steps/discontinuities** in the listener path are rejected (warn) or clamped to a max rate.
 
 ---
 
@@ -132,22 +130,22 @@ Reaper (dearVR × N + Listener track + Coordinator VST)
              • computes bake point lists
 ```
 
-### Coordinator VST (config lives in the project)
+### Coordinator VST (config lives in the project — param set to be updated)
 
 A **"Scene Coordinator" VST** (JUCE, built via `audio-plugin-coder`) dropped on a dedicated track
-holds the **tracking essentials** as a small fixed set of scalar params: **tracking on/off, track
-mode (none/single/group), anchor (which object), offset X/Y/Z**. The bridge reads these params
-exactly like it reads dearVR (`TrackFX_GetParamNormalized`), so the tracking config is
-**authoritative in the .rpp** — the viewer is a display/remote of it, not the source of truth.
-Per-object modes remain in the scene model for v1; the path to move them into the .rpp later is
-`SetProjExtState` or a VST state chunk.
+carries the scene config so it is **authoritative in the .rpp** — the viewer is a display/remote of
+it, not the source of truth. Per-object status/offsets live in the scene model for now; the path to
+move them into the `.rpp` later is `SetProjExtState` or a VST state chunk.
+
+> The current VST param set (`trackMode` none/single/group, `anchor`, `offsetX/Y/Z`) predates the
+> fixed/dynamic/tracked-single model and needs updating to per-object status + offsets.
 
 - **Reverse command channel:** a second file the relay writes and the bridge polls. Writes are
   **atomic (tmp + rename)** and carry a **monotonic command id** (bridge ignores replayed/out-of-
   order ids).
 - **Scene model (source of truth):** a persistent world-space model per project. The **authored**
-  world path of each fluid object is stored at first capture and **never re-derived from Reaper
-  automation** (prevents re-bake accumulation). Stored as sparse keyframes, capped.
+  world position of each **fixed** object is stored at first capture and **never re-derived from
+  Reaper automation** (prevents re-bake accumulation). Stored as sparse keyframes, capped.
 - **Drift detection:** envelope fingerprints captured at bake time; a mismatch before the next bake
   warns and offers an explicit "re-import from Reaper."
 - **Project linkage:** the model stores a project fingerprint (track-GUID set + envelope hashes) to
@@ -182,8 +180,8 @@ authenticated command file (nonce).
 
 ## 9. Edge Cases
 
-- Stationary anchor + moving offset → active span includes offset span (D27).
-- Anchor teleports (step in automation) → reject/warn or clamp rate.
+- Listener path has zero velocity at a point → facing holds the last direction, then world −Z (D42).
+- Listener teleports (step in automation) → reject/warn or clamp rate.
 - NaN read → rejected (finite guard).
 - Track/FX deleted mid-bake → pre-validation + `pcall` abort.
 - Hand-edit between bakes → fingerprint mismatch → warn + re-import.
@@ -200,8 +198,8 @@ authenticated command file (nonce).
 
 **Concept:** a single `reset-scene` action, **tool-side only** (no Reaper writes):
 
-1. **Tracking reset** → `mode=none`, `anchor=null`, `offset=[0.5,0.5,0.5]`, `groupMembers=[]`.
-2. **World re-capture** (re-import) → each object's current DearVR position becomes its world path.
+1. **Status reset** → every object returns to `fixed`, offsets reset to center `[0.5,0.5,0.5]`.
+2. **World re-capture** → each object's current DearVR position becomes its world position.
 3. **Listener reset** → the tool's displayed listener returns to center (the Listener track's Reaper
    automation is NOT overwritten — the user re-authors it per scene).
 4. **Fresh snapshot** + cleared preview ghosts.
@@ -220,8 +218,8 @@ visually confusing.
 **Concept:** a **World / Listener** view toggle, defaulting to **World**.
 
 - **World view:** objects are drawn at their *world* positions (scene model, fixed); the listener
-  is a moving object drawn at its derived position (`anchor world + offset`), oriented to face the
-  anchor. When tracking, the listener visibly walks through the fixed scene.
+  is a moving object drawn at its authored position (the Listener track), oriented to face its
+  direction of motion. The listener visibly walks through the fixed scene.
 - **Listener view:** the DearVR-native view (current behavior) — listener at the origin, objects at
   their DearVR coords. Useful to verify what the bake actually wrote to the tracks.
 
@@ -287,6 +285,11 @@ shows the time and unwinds trails on discontinuity.
 | D37 | Playhead tracking       | Bridge sends the playhead position (seconds); relay exposes + broadcasts it                     | Trails must follow the playhead, not wall-clock                                | Interview | 2026-12-17 |
 | D38 | Trail unwind            | Viewer clears motion trails on playhead discontinuity (rewind or forward jump > 1 s)             | Rewind/scrub should unwind trails to the new time                              | Interview | 2026-12-17 |
 | D39 | Trail fade              | Trails age in wall-clock time: per-vertex opacity 0.8 (head) → 0 (7 s), additive glow on last 2 s  | "Unwind + evolution over time" reads best with a time-fading trail             | Interview | 2026-12-17 |
+| D40 | Object statuses         | Per-object status = fixed / dynamic / tracked-single (replaces scene-fixed / fluid-* / tracked-anchor) | The listener is the source of motion; objects pin, float, or ride it            | Interview | 2026-12-17 |
+| D41 | Listener motion         | Listener path is authored on the Listener track; no "listener follows an object" modes               | The listener is the camera; objects bind to it, not the reverse                | Interview | 2026-12-17 |
+| D42 | Facing derivation       | Listener facing = direction of motion (velocity), degenerate → hold last → world −Z                  | No anchor to look-at; facing follows the camera path                           | Interview | 2026-12-17 |
+| D43 | Tracked offset frame    | Tracked-single offset is listener-local (rotates with facing); dearVR = center + offset (constant)   | dearVR is already listener-relative, so a bound object is a constant           | Interview | 2026-12-17 |
+| D44 | Group/centroid removal  | Remove group tracking + centroid entirely (no groupMembers)                                           | Multiple tracked singles carry individual offsets; centroid was a red herring  | Interview | 2026-12-17 |
 
 ---
 

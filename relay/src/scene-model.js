@@ -6,31 +6,41 @@ const log = require('./logger');
 
 // ---------------------------------------------------------------------------
 // Scene model: the persistent world-space source of truth for scene
-// coordination (spec-scene-coordination.md §6). Stores object modes, authored
-// world paths, the listener tracking config, and drift fingerprints. Reaper
-// automation is the OUTPUT; this model is the INPUT that re-bakes are computed
-// from (so re-baking never accumulates listener transforms).
+// coordination (spec-scene-coordination.md §6). Stores per-object status,
+// authored world paths (for fixed objects), listener-local offsets (for
+// tracked-single objects), and drift fingerprints. Reaper automation is the
+// OUTPUT; this model is the INPUT that re-bakes are computed from (so
+// re-baking never accumulates listener transforms).
 //
 // Per-project persistence: one JSON file per project (--scene flag).
 
 const DEFAULT_MODEL = {
-  version: 1,
+  version: 2,
   project: { fingerprint: null, trackGuids: [] },
-  listener: { mode: 'none', anchor: null, offset: { x: 0.5, y: 0.5, z: 0.5 }, groupMembers: [] },
-  objects: {},       // stableId -> { label, mode, world: [{t,x,y,z}...] }
-  fingerprints: {}   // stableId -> envelope hash (drift detection)
+  listener: {},       // reserved (the listener path is authored on the Listener track in Reaper)
+  objects: {},        // stableId -> { label, mode, world: [{t,x,y,z}...], offset: {x,y,z} }
+  fingerprints: {}    // stableId -> envelope hash (drift detection)
 };
 
-const MODES = ['scene-fixed', 'fluid-preserve', 'fluid-ride', 'tracked-anchor'];
+// Per-object status: fixed (world-pinned) / dynamic (authored, free) / tracked-single (bound to listener).
+const MODES = ['fixed', 'dynamic', 'tracked-single'];
+
+const CENTER = { x: 0.5, y: 0.5, z: 0.5 };
 
 function cloneDefault() {
   return {
-    version: 1,
+    version: 2,
     project: { fingerprint: null, trackGuids: [] },
-    listener: { mode: 'none', anchor: null, offset: { x: 0.5, y: 0.5, z: 0.5 }, groupMembers: [] },
+    listener: {},
     objects: {},
     fingerprints: {}
   };
+}
+
+function sanitizeOffset(offset) {
+  const o = (offset && typeof offset === 'object') ? offset : {};
+  const clamp = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.5);
+  return { x: clamp(o.x), y: clamp(o.y), z: clamp(o.z) };
 }
 
 class SceneModel {
@@ -44,12 +54,21 @@ class SceneModel {
     try {
       if (fs.existsSync(this.filePath)) {
         const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+        const objects = {};
+        for (const [id, o] of Object.entries(raw.objects || {})) {
+          objects[id] = {
+            label: o.label || id,
+            mode: MODES.includes(o.mode) ? o.mode : 'fixed',
+            world: Array.isArray(o.world) ? o.world : [],
+            offset: sanitizeOffset(o.offset)
+          };
+        }
         this.data = {
           ...cloneDefault(),
           ...raw,
           project: { ...cloneDefault().project, ...(raw.project || {}) },
-          listener: { ...cloneDefault().listener, ...(raw.listener || {}), offset: { ...cloneDefault().listener.offset, ...((raw.listener || {}).offset || {}) } },
-          objects: raw.objects || {},
+          listener: {},
+          objects,
           fingerprints: raw.fingerprints || {}
         };
         log(`scene model loaded: ${this.filePath} (${Object.keys(this.data.objects).length} objects)`);
@@ -76,7 +95,7 @@ class SceneModel {
   // ---- objects ----
   ensureObject(id, label) {
     if (!this.data.objects[id]) {
-      this.data.objects[id] = { label: label || id, mode: 'scene-fixed', world: [] };
+      this.data.objects[id] = { label: label || id, mode: 'fixed', world: [], offset: { ...CENTER } };
     } else if (label !== undefined && !this.data.objects[id].label) {
       this.data.objects[id].label = label;
     }
@@ -89,34 +108,25 @@ class SceneModel {
   }
 
   getObjectMode(id) {
-    return this.data.objects[id] ? this.data.objects[id].mode : null;
+    return this.data.objects[id] ? this.data.objects[id].mode : 'fixed';
+  }
+
+  setObjectOffset(id, offset) {
+    this.ensureObject(id).offset = sanitizeOffset(offset);
+  }
+
+  getObjectOffset(id) {
+    const o = this.data.objects[id];
+    return o && o.offset ? { ...o.offset } : { ...CENTER };
   }
 
   // points: [{t, x, y, z}...] (sparse keyframes, ascending time)
   setObjectWorld(id, points) {
-    this.ensureObject(id).world = points.map((p) => ({ t: p.t, x: p.x, y: p.y, z: p.z }));
+    this.ensureObject(id).world = (points || []).map((p) => ({ t: p.t, x: p.x, y: p.y, z: p.z }));
   }
 
   getObjectWorld(id) {
     return this.data.objects[id] ? this.data.objects[id].world : [];
-  }
-
-  // ---- listener ----
-  setListenerMode(mode) {
-    if (!['none', 'single', 'group'].includes(mode)) throw new Error(`invalid listener mode: ${mode}`);
-    this.data.listener.mode = mode;
-  }
-
-  setListenerAnchor(id) {
-    this.data.listener.anchor = id;
-  }
-
-  setListenerOffset(x, y, z) {
-    this.data.listener.offset = { x, y, z };
-  }
-
-  setListenerGroup(members) {
-    this.data.listener.groupMembers = Array.isArray(members) ? members.slice() : [];
   }
 
   // ---- fingerprints (drift detection) ----
@@ -141,4 +151,4 @@ class SceneModel {
   }
 }
 
-module.exports = { SceneModel, DEFAULT_MODEL, MODES };
+module.exports = { SceneModel, DEFAULT_MODEL, MODES, CENTER };

@@ -5,10 +5,15 @@
 //
 //   dearVR_i(t) = R_listener(t)⁻¹ · ( world_i(t) − P_listener(t) )
 //
-// The listener "tracks" an anchor (or group centroid) at a static offset and
-// FACES the anchor (look-at). This module is the SINGLE transform
-// implementation (the viewer preview and the bridge commit both use its output),
-// so preview == commit.
+// The listener path P_listener(t) is AUTHORED on the Listener track (its dearVR
+// X/Y/Z automation). The listener FACES its direction of motion (velocity-derived).
+// This module is the SINGLE transform implementation (the viewer preview and the
+// bridge commit both use its output), so preview == commit.
+//
+// Per-object status (spec §3):
+//   - fixed          : world pinned  -> dearVR = R⁻¹·(world − P) + center
+//   - dynamic        : authored, free -> no bake (untouched)
+//   - tracked-single : bound to listener at a listener-local offset -> dearVR = offset (constant)
 //
 // All coordinates are normalized 0–1 (center 0.5), matching DearVR.
 
@@ -45,16 +50,38 @@ function samplePath(path, t) {
   return path[path.length - 1];
 }
 
-// Look-at listener frame. Returns { right, up, forward } (world-space basis).
-function listenerFrame(eye, target) {
-  const dir = sub(target, eye);
-  let forward = norm(dir);
-  if (!isFiniteVec(forward) || len(forward) < 1e-9) forward = [0, 0, 1]; // degenerate: face +Z
+// Orthonormal listener frame from a forward direction. Returns { right, up, forward }.
+function frameFromForward(fwd) {
+  let forward = norm(fwd);
+  if (!isFiniteVec(forward) || len(forward) < 1e-9) forward = [0, 0, 1]; // world +Z
   const worldUp = [0, 1, 0];
   let right = norm(cross(worldUp, forward));
   if (len(right) < 1e-9) right = [1, 0, 0]; // looking straight up/down
   const up = cross(forward, right);
   return { right, up, forward };
+}
+
+// Listener facing at time t, derived from path velocity. Holds the last facing
+// across degenerate (zero-velocity) stretches; returns null if never resolvable.
+function velocityFacing(path, t, lastFacing) {
+  if (!path || path.length === 0) return lastFacing || null;
+  let prev = null, next = null;
+  for (const k of path) {
+    if (k.t < t) prev = k;
+    else { next = k; break; }
+  }
+  let v;
+  if (prev && next && next.t > prev.t) {
+    v = [(next.x - prev.x) / (next.t - prev.t), (next.y - prev.y) / (next.t - prev.t), (next.z - prev.z) / (next.t - prev.t)];
+  } else if (path.length >= 2) {
+    const a = path[0], b = path[path.length - 1];
+    v = [b.x - a.x, b.y - a.y, b.z - a.z];
+  } else {
+    return lastFacing || null;
+  }
+  const fwd = norm(v);
+  if (len(fwd) < 1e-9) return lastFacing || null;
+  return frameFromForward(fwd);
 }
 
 // world -> listener (inverse transform). dearVR = center + Rᵀ · (world − P).
@@ -66,35 +93,6 @@ function toListener(frame, pos, world) {
     0.5 + dot(frame.up, d),
     0.5 + dot(frame.forward, d)
   ];
-}
-
-// ---- listener target path ----
-function deriveTargetPath(sceneModel) {
-  const l = sceneModel.data.listener;
-  if (l.mode === 'single' && l.anchor) {
-    return sceneModel.getObjectWorld(l.anchor) || null;
-  }
-  if (l.mode === 'group' && (l.groupMembers || []).length) {
-    const members = (l.groupMembers || [])
-      .map((id) => sceneModel.getObjectWorld(id))
-      .filter((p) => p && p.length > 0);
-    if (members.length === 0) return null;
-    return centroidPath(members);
-  }
-  return null;
-}
-
-function centroidPath(paths) {
-  const times = new Set();
-  paths.forEach((p) => p.forEach((k) => times.add(k.t)));
-  return [...times].sort((a, b) => a - b).map((t) => {
-    let x = 0, y = 0, z = 0, n = 0;
-    for (const p of paths) {
-      const s = samplePath(p, t);
-      if (s) { x += s.x; y += s.y; z += s.z; n++; }
-    }
-    return n > 0 ? { t, x: x / n, y: y / n, z: z / n } : null;
-  }).filter(Boolean);
 }
 
 // ---- decimation (error-bounded: keep a point if it deviates from the chord) ----
@@ -123,98 +121,97 @@ function decimate(points, tol) {
 }
 
 // ---- main bake ----
-function bake(sceneModel, tolerance) {
+// listenerPath: [{t,x,y,z}...] — the authored Listener track path (time-varying).
+function bake(sceneModel, listenerPath, tolerance) {
   const tol = tolerance || TOLERANCE;
-  const l = sceneModel.data.listener;
-  const off = [l.offset.x - 0.5, l.offset.y - 0.5, l.offset.z - 0.5];
-  const targetPath = deriveTargetPath(sceneModel);
-
+  const path = listenerPath || null;
   const objects = {};
   for (const [id, obj] of Object.entries(sceneModel.data.objects)) {
-    objects[id] = bakeObject(id, obj, targetPath, off, l, tol);
+    objects[id] = bakeObject(id, obj, path, tol);
   }
-  return { targetPath: targetPath || null, objects };
+  return { listenerPath: path || null, objects };
 }
 
-function bakeObject(id, obj, targetPath, off, listener, tol) {
-  const mode = obj.mode || 'scene-fixed';
+function bakeObject(id, obj, listenerPath, tol) {
+  const mode = obj.mode || 'fixed';
+
+  // dynamic: authored automation is left untouched.
+  if (mode === 'dynamic') return { id, mode, points: [] };
+
+  // tracked-single: bound to the listener at a listener-local offset.
+  // dearVR is already listener-relative, so its automation is a constant = offset.
+  if (mode === 'tracked-single') {
+    const off = obj.offset || { x: 0.5, y: 0.5, z: 0.5 };
+    if (!isFiniteVec([off.x, off.y, off.z])) return { id, mode, points: [] };
+    const t0 = (listenerPath && listenerPath.length) ? listenerPath[0].t : 0;
+    return { id, mode, points: [{ t: t0, x: off.x, y: off.y, z: off.z }] };
+  }
+
+  // fixed (default): world-pinned.
   const world = obj.world || [];
   if (world.length === 0) return { id, mode, points: [] };
 
-  const isAnchor = (listener.anchor === id) || ((listener.groupMembers || []).includes(id));
+  // No listener motion -> identity transform (dearVR = world).
+  if (!listenerPath || listenerPath.length === 0) {
+    return { id, mode, points: world.map((k) => ({ t: k.t, x: k.x, y: k.y, z: k.z })) };
+  }
 
-  // unified time grid: world keyframes + target-path keyframes
+  // Unified time grid: world keyframes + listener-path keyframes.
   const times = new Set();
   world.forEach((k) => times.add(k.t));
-  if (targetPath) targetPath.forEach((k) => times.add(k.t));
+  listenerPath.forEach((k) => times.add(k.t));
   const grid = [...times].sort((a, b) => a - b);
 
+  let lastFacing = null;
   const raw = [];
   for (const t of grid) {
     const wp = samplePath(world, t);
     if (!wp) continue;
     const w = [wp.x, wp.y, wp.z];
-    if (!isFiniteVec(w)) continue; // finite guard
-
-    let dearVR;
-    if (mode === 'fluid-ride') {
-      // rides the listener: DearVR = authored world (no transform)
-      dearVR = w;
-    } else if (targetPath) {
-      const tp = samplePath(targetPath, t);
-      if (!tp) continue;
-      const target = [tp.x, tp.y, tp.z];
-      const eye = add(target, off);
-      const frame = listenerFrame(eye, target);
-      dearVR = toListener(frame, eye, w);
-    } else {
-      // no tracking: identity transform
-      dearVR = w;
-    }
-
-    if (!isFiniteVec(dearVR)) continue; // finite guard
+    if (!isFiniteVec(w)) continue;
+    const lp = samplePath(listenerPath, t);
+    if (!lp) continue;
+    const P = [lp.x, lp.y, lp.z];
+    if (!isFiniteVec(P)) continue;
+    const frame = velocityFacing(listenerPath, t, lastFacing) || frameFromForward([0, 0, 1]);
+    lastFacing = frame;
+    const dearVR = toListener(frame, P, w);
+    if (!isFiniteVec(dearVR)) continue;
     raw.push({ t, x: dearVR[0], y: dearVR[1], z: dearVR[2] });
   }
 
-  return { id, mode, isAnchor, points: decimate(raw, tol) };
+  return { id, mode, points: decimate(raw, tol) };
 }
 
 // ---------------------------------------------------------------------------
-// Static preview: transform the CURRENT object positions by a listener config,
-// without time-varying motion. Used by the viewer's dry-run preview (#18).
-//   objects        : { id: { x, y, z } }  (current positions, normalized 0-1)
-//   listenerConfig : { mode, anchor, offset: {x,y,z}, groupMembers }
-// Returns { anchorPos, listenerPos, objects: {id: {x,y,z}} }
+// Static preview: dry-run at the CURRENT listener position (no time-varying
+// motion). Returns the dearVR positions each object would be baked to.
+//   sceneModel   : SceneModel instance
+//   positions    : { id: { x, y, z } }  (current dearVR positions, normalized 0-1)
+//   listenerPos  : [x, y, z] or null (the Listener track's current position)
+// Returns { listenerPos, objects: {id: {x,y,z}} }
 // ---------------------------------------------------------------------------
-function previewFromPositions(objects, listenerConfig) {
-  const l = listenerConfig || { mode: 'none', anchor: null, offset: { x: 0.5, y: 0.5, z: 0.5 }, groupMembers: [] };
-  const off = [l.offset.x - 0.5, l.offset.y - 0.5, l.offset.z - 0.5];
+function previewFromPositions(sceneModel, positions, listenerPos) {
+  const P = listenerPos && listenerPos.length === 3 ? listenerPos : null;
+  // Static preview has no velocity; use an identity-facing frame (world +Z).
+  const frame = frameFromForward([0, 0, 1]);
 
-  let anchorPos = null;
-  if (l.mode === 'single' && l.anchor && objects[l.anchor]) {
-    anchorPos = [objects[l.anchor].x, objects[l.anchor].y, objects[l.anchor].z];
-  } else if (l.mode === 'group' && (l.groupMembers || []).length) {
-    const members = (l.groupMembers || []).filter((id) => objects[id]);
-    if (members.length) {
-      let sx = 0, sy = 0, sz = 0;
-      members.forEach((id) => { sx += objects[id].x; sy += objects[id].y; sz += objects[id].z; });
-      anchorPos = [sx / members.length, sy / members.length, sz / members.length];
-    }
-  }
-
-  const listenerPos = anchorPos ? add(anchorPos, off) : null;
-  const frame = (anchorPos && listenerPos) ? listenerFrame(listenerPos, anchorPos) : null;
-
-  const result = {};
-  for (const [id, o] of Object.entries(objects)) {
-    if (!frame) {
-      result[id] = { x: o.x, y: o.y, z: o.z }; // no tracking: identity
+  const objects = {};
+  for (const [id, o] of Object.entries(positions || {})) {
+    const obj = sceneModel.data.objects[id];
+    const mode = obj ? obj.mode : 'fixed';
+    if (mode === 'dynamic') continue; // unchanged — no ghost
+    if (mode === 'tracked-single') {
+      const off = obj.offset || { x: 0.5, y: 0.5, z: 0.5 };
+      objects[id] = { x: off.x, y: off.y, z: off.z };
     } else {
-      const d = toListener(frame, listenerPos, [o.x, o.y, o.z]);
-      result[id] = { x: d[0], y: d[1], z: d[2] };
+      const world = (obj && obj.world && obj.world.length) ? obj.world[0] : null;
+      if (!world || !P) { objects[id] = { x: o.x, y: o.y, z: o.z }; continue; }
+      const d = toListener(frame, P, [world.x, world.y, world.z]);
+      objects[id] = { x: d[0], y: d[1], z: d[2] };
     }
   }
-  return { anchorPos, listenerPos, objects: result };
+  return { listenerPos: P, objects };
 }
 
 // ---------------------------------------------------------------------------
@@ -235,4 +232,7 @@ function detectTeleport(path, threshold) {
   return null;
 }
 
-module.exports = { bake, bakeObject, deriveTargetPath, listenerFrame, toListener, decimate, samplePath, previewFromPositions, detectTeleport, TOLERANCE };
+module.exports = {
+  bake, bakeObject, previewFromPositions, detectTeleport,
+  frameFromForward, velocityFacing, toListener, samplePath, decimate, TOLERANCE
+};

@@ -45,9 +45,61 @@ local function fmt(n)
   return string.format("%.4f", n or 0)
 end
 
+-- Read a param envelope into {t, v} points (ascending).
+local function env_points(env)
+  local pts = {}
+  if not env then return pts end
+  local n = reaper.CountEnvelopePoints(env)
+  for i = 0, n - 1 do
+    local ret, t, v = reaper.GetEnvelopePoint(env, i)
+    if ret then pts[#pts + 1] = { t = t, v = v } end
+  end
+  return pts
+end
+
+local function sample_points(pts, t)
+  if #pts == 0 then return 0.5 end
+  if t <= pts[1].t then return pts[1].v end
+  if t >= pts[#pts].t then return pts[#pts].v end
+  for i = 1, #pts - 1 do
+    local a, b = pts[i], pts[i + 1]
+    if t >= a.t and t <= b.t then
+      local f = (b.t - a.t) > 1e-9 and ((t - a.t) / (b.t - a.t)) or 0
+      return a.v + (b.v - a.v) * f
+    end
+  end
+  return pts[#pts].v
+end
+
+-- Merge the Listener track's X/Y/Z envelopes into a time-grid path [{t,x,y,z}...].
+local function read_listener_path(track, fx)
+  local ex = reaper.GetFXEnvelope(track, fx, X_PARAM, false)
+  local ey = reaper.GetFXEnvelope(track, fx, Y_PARAM, false)
+  local ez = reaper.GetFXEnvelope(track, fx, Z_PARAM, false)
+  local px, py, pz = env_points(ex), env_points(ey), env_points(ez)
+
+  local seen, times = {}, {}
+  local function add_time(t)
+    if not seen[t] then seen[t] = true; times[#times + 1] = t end
+  end
+  for _, p in ipairs(px) do add_time(p.t) end
+  for _, p in ipairs(py) do add_time(p.t) end
+  for _, p in ipairs(pz) do add_time(p.t) end
+  table.sort(times)
+
+  local path = {}
+  for _, t in ipairs(times) do
+    path[#path + 1] = { t = fmt(t), x = fmt(sample_points(px, t)), y = fmt(sample_points(py, t)), z = fmt(sample_points(pz, t)) }
+  end
+  if #path == 0 then
+    path[#path + 1] = { t = fmt(0), x = fmt(0.5), y = fmt(0.5), z = fmt(0.5) }
+  end
+  return path
+end
+
 ------------------------------------------------------------------ discovery
 local instances = {}               -- { track, fx, id, label, json }
-local listener = nil               -- { track, fx, id, label } (the "Listener" marker track)
+local listener = nil               -- { track, fx, id, label, path } (the "Listener" marker track)
 
 local function discover()
   local found = {}
@@ -73,6 +125,10 @@ local function discover()
     end
   end
   listener = found_listener
+  if listener then
+    -- Read the Listener track's authored automation once per rescan.
+    listener.path = read_listener_path(listener.track, listener.fx)
+  end
   -- disambiguate duplicate labels
   local counts, seen = {}, {}
   for _, inst in ipairs(found) do counts[inst.label] = (counts[inst.label] or 0) + 1 end
@@ -140,7 +196,16 @@ local function tick()
       local lz = reaper.TrackFX_GetParamNormalized(listener.track, listener.fx, Z_PARAM) or 0.5
       parts[#parts + 1] = ',"listener":{"id":"' .. listener.id .. '","label":"' ..
         json_escape(listener.label or "Listener") .. '","x":' .. fmt(lx) .. ',"y":' .. fmt(ly) ..
-        ',"z":' .. fmt(lz) .. '}'
+        ',"z":' .. fmt(lz)
+      if listener.path and #listener.path > 0 then
+        parts[#parts + 1] = ',"path":['
+        for i, k in ipairs(listener.path) do
+          if i > 1 then parts[#parts + 1] = ',' end
+          parts[#parts + 1] = '{"t":' .. k.t .. ',"x":' .. k.x .. ',"y":' .. k.y .. ',"z":' .. k.z .. '}'
+        end
+        parts[#parts + 1] = ']'
+      end
+      parts[#parts + 1] = '}'
     end
     parts[#parts + 1] = '}'
     local body = table.concat(parts)

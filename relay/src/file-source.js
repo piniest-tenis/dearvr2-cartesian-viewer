@@ -61,12 +61,23 @@ class FileSource {
     if (data.listener && typeof data.listener === 'object') {
       const l = data.listener;
       const sx = sanitize(l.x, 0, 1), sy = sanitize(l.y, 0, 1), sz = sanitize(l.z, 0, 1);
+      // Authored listener path (its automation envelope), for time-varying bake.
+      const path = [];
+      if (Array.isArray(l.path)) {
+        for (const k of l.path) {
+          if (!k || !Number.isFinite(k.t)) continue;
+          const px = sanitize(k.x, 0, 1), py = sanitize(k.y, 0, 1), pz = sanitize(k.z, 0, 1);
+          if (px === null || py === null || pz === null) continue;
+          path.push({ t: k.t, x: px, y: py, z: pz });
+        }
+      }
       this.state.listener = {
         id: l.id || null,
         label: l.label || 'Listener',
         x: sx === null ? 0.5 : sx,
         y: sy === null ? 0.5 : sy,
-        z: sz === null ? 0.5 : sz
+        z: sz === null ? 0.5 : sz,
+        path
       };
     } else {
       this.state.listener = null;

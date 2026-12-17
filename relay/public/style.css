@@ -116,6 +116,10 @@ html, body {
 .swatch { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
 .name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pos { color: var(--dim); font-size: 10px; text-align: right; }
+.status { flex: 0 0 auto; width: 16px; height: 16px; line-height: 16px; text-align: center;
+  border-radius: 3px; font-size: 9px; font-weight: 700; color: #0b0f14; background: var(--dim); }
+.status[data-status="tracked-single"] { background: var(--accent); }
+.status[data-status="dynamic"] { background: var(--warn); }
 .legend-stale { opacity: 0.5; }
 #legend-list input.toggle { flex: 0 0 auto; accent-color: var(--accent); cursor: pointer; }
 .legend-hidden { opacity: 0.4; }
@@ -156,6 +160,8 @@ html, body {
 #reset-btn:hover { border-color: var(--warn); color: var(--warn); }
 #listener .view-modes { margin-bottom: 4px; }
 #listener .view-modes button.active { border-color: var(--good); color: var(--good); }
+#listener #selection-info { font-size: 10px; color: var(--accent); margin: 2px 0 8px; line-height: 1.4; }
+#listener .row input[type="range"]:disabled { opacity: 0.35; }
 #listener .hint { font-size: 10px; color: var(--dim); margin-top: 6px; line-height: 1.4; }
 
 /* --- object labels --- */

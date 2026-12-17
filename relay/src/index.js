@@ -40,13 +40,8 @@ const state = new State(config);
 const sceneModel = new SceneModel(SCENE_PATH);
 const commandChannel = new CommandChannel(COMMAND_PATH);
 
-// Listener tracking config (in-memory mirror of the scene model's listener).
-const listenerConfig = {
-  mode: sceneModel.data.listener.mode || 'none',
-  anchor: sceneModel.data.listener.anchor || null,
-  offset: { ...(sceneModel.data.listener.offset || { x: 0.5, y: 0.5, z: 0.5 }) },
-  groupMembers: (sceneModel.data.listener.groupMembers || []).slice()
-};
+// The listener path is authored on the Listener track in Reaper (read from the
+// bridge's state file). Per-object status/offsets live in the scene model.
 
 // --- Static file server (path-confined) ---
 const MIME = {
@@ -90,30 +85,33 @@ function broadcast(obj) {
   for (const ws of clients) send(ws, obj);
 }
 
-// Compute the static dry-run preview from current positions + listener config.
+// Compute the static dry-run preview from current positions + scene model.
 function broadcastPreview() {
   const positions = {};
   for (const [id, o] of state.objects) positions[id] = { x: o.x, y: o.y, z: o.z };
-  const preview = previewFromPositions(positions, listenerConfig);
-  broadcast({ type: 'preview', listenerConfig: listenerConfig, ...preview });
+  const listenerPos = state.listener ? [state.listener.x, state.listener.y, state.listener.z] : null;
+  const preview = previewFromPositions(sceneModel, positions, listenerPos);
+  broadcast({ type: 'preview', ...preview });
 }
 
-// Capture each object's world path into the scene model once (first seen).
-// Prevents re-bake accumulation (D12): world paths are never re-derived from baked output.
+// Capture each FIXED object's world position once (first seen). Prevents re-bake
+// accumulation (D12): world positions are never re-derived from baked output.
 function syncSceneModelFromState() {
   for (const [id, o] of state.objects) {
     const obj = sceneModel.ensureObject(id, o.label);
-    if (!obj.world || obj.world.length === 0) {
+    if (obj.mode === 'fixed' && (!obj.world || obj.world.length === 0)) {
       sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
     }
   }
 }
 
-// Detect drift: the scene model's captured world path differs from the current
+// Detect drift: a FIXED object's captured world position differs from its current
 // position (the user hand-edited automation since the last capture).
 function detectDrift() {
   const drift = [];
   for (const [id, o] of state.objects) {
+    const obj = sceneModel.data.objects[id];
+    if (!obj || obj.mode !== 'fixed') continue;
     const world = sceneModel.getObjectWorld(id);
     if (world && world.length) {
       const w = world[0];
@@ -125,6 +123,17 @@ function detectDrift() {
     }
   }
   return drift;
+}
+
+// State snapshot enriched with per-object coordination status + offset.
+function sceneSnapshot() {
+  const snap = state.snapshot();
+  for (const [id, o] of Object.entries(snap.objects)) {
+    const obj = sceneModel.data.objects[id];
+    o.status = obj ? obj.mode : 'fixed';
+    o.offset = sceneModel.getObjectOffset(id);
+  }
+  return snap;
 }
 
 // Coalesced, latest-per-object updates per client.
@@ -148,7 +157,7 @@ setInterval(() => {
 wss.on('connection', (ws) => {
   ws.__pending = new Map();
   clients.add(ws);
-  send(ws, { type: 'snapshot', listenerConfig: listenerConfig, ...state.snapshot() });
+  send(ws, { type: 'snapshot', ...sceneSnapshot() });
   log(`viewer connected (${clients.size} client(s))`);
 
   ws.on('message', (raw) => {
@@ -165,22 +174,29 @@ wss.on('connection', (ws) => {
       broadcast({ type: 'object', id: msg.id, ...patch });
     } else if (msg.type === 'saveConfig') {
       config.save();
-    } else if (msg.type === 'setListener') {
-      if (msg.mode !== undefined) { listenerConfig.mode = msg.mode; sceneModel.setListenerMode(msg.mode); }
-      if (msg.anchor !== undefined) { listenerConfig.anchor = msg.anchor; sceneModel.setListenerAnchor(msg.anchor); }
-      if (msg.offset !== undefined && typeof msg.offset === 'object') {
-        const x = Number.isFinite(msg.offset.x) ? msg.offset.x : 0.5;
-        const y = Number.isFinite(msg.offset.y) ? msg.offset.y : 0.5;
-        const z = Number.isFinite(msg.offset.z) ? msg.offset.z : 0.5;
-        listenerConfig.offset = { x, y, z };
-        sceneModel.setListenerOffset(x, y, z);
-      }
-      if (Array.isArray(msg.groupMembers)) {
-        listenerConfig.groupMembers = msg.groupMembers.slice();
-        sceneModel.setListenerGroup(msg.groupMembers);
+    } else if (msg.type === 'set-object-status') {
+      const ids = Array.isArray(msg.ids) ? msg.ids : [];
+      const status = msg.status;
+      for (const id of ids) {
+        if (!state.objects.has(id)) continue;
+        sceneModel.setObjectMode(id, status);
+        // Pinning as fixed captures its current position as the world position.
+        if (status === 'fixed') {
+          const o = state.objects.get(id);
+          const world = sceneModel.getObjectWorld(id);
+          if (!world || world.length === 0) sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
+        }
       }
       sceneModel.save();
+      broadcast({ type: 'object-status', ids, status });
       broadcastPreview();
+    } else if (msg.type === 'set-object-offset') {
+      if (msg.id && state.objects.has(msg.id) && msg.offset && typeof msg.offset === 'object') {
+        sceneModel.setObjectOffset(msg.id, msg.offset);
+        sceneModel.save();
+        broadcast({ type: 'object-offset', id: msg.id, offset: sceneModel.getObjectOffset(msg.id) });
+        broadcastPreview();
+      }
     } else if (msg.type === 'apply') {
       const drift = detectDrift();
       if (drift.length) {
@@ -188,7 +204,10 @@ wss.on('connection', (ws) => {
         broadcast({ type: 'drift', objects: drift });
       }
       syncSceneModelFromState();
-      const result = bake(sceneModel);
+      const listenerPath = state.listener && state.listener.path && state.listener.path.length
+        ? state.listener.path
+        : (state.listener ? [{ t: 0, x: state.listener.x, y: state.listener.y, z: state.listener.z }] : null);
+      const result = bake(sceneModel, listenerPath);
       const objects = {};
       for (const [id, o] of Object.entries(result.objects)) {
         if (o.points && o.points.length) objects[id] = o.points;
@@ -198,21 +217,19 @@ wss.on('connection', (ws) => {
       broadcast({ type: 'bake-status', commandId: cmd.commandId, objectCount: Object.keys(objects).length });
     } else if (msg.type === 're-import') {
       for (const [id, o] of state.objects) {
-        sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
+        const obj = sceneModel.data.objects[id];
+        if (obj && obj.mode === 'fixed') {
+          sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
+        }
       }
       sceneModel.save();
       broadcast({ type: 're-imported', objectCount: state.objects.size });
     } else if (msg.type === 'reset-scene') {
       // Return to a neutral "receive" state for the next scene (D33/D34).
-      listenerConfig.mode = 'none';
-      listenerConfig.anchor = null;
-      listenerConfig.offset = { x: 0.5, y: 0.5, z: 0.5 };
-      listenerConfig.groupMembers = [];
-      sceneModel.setListenerMode('none');
-      sceneModel.setListenerAnchor(null);
-      sceneModel.setListenerOffset(0.5, 0.5, 0.5);
-      sceneModel.setListenerGroup([]);
       for (const [id, o] of state.objects) {
+        sceneModel.ensureObject(id, o.label);
+        sceneModel.setObjectMode(id, 'fixed');
+        sceneModel.setObjectOffset(id, { x: 0.5, y: 0.5, z: 0.5 });
         sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
       }
       sceneModel.save();

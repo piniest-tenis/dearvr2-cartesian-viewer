@@ -269,9 +269,20 @@ function addObject(id, data) {
   const label = new CSS2DObject(labelEl);
 
   const trail = makeTrail(color);
+
+  // Selection ring (child of the mesh so it scales with width).
+  const ring = new THREE.Mesh(
+    new THREE.SphereGeometry(MARKER_R * 1.55, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0x4da3ff, wireframe: true, transparent: true, opacity: 0.9, depthWrite: false })
+  );
+  ring.visible = false;
+  mesh.add(ring);
+
   const obj = {
-    id, mesh, label, labelEl, nameEl, coordsEl, trail, color,
+    id, mesh, label, labelEl, nameEl, coordsEl, trail, color, ring,
     history: [{ p: world.clone(), t: performance.now() }],
+    status: data.status || 'fixed',
+    offset: data.offset || { x: 0.5, y: 0.5, z: 0.5 },
     stale: false,
     hidden: !!data.hidden,
     width: Number.isFinite(data.width) ? data.width : DEFAULT_WIDTH
@@ -319,6 +330,8 @@ function removeObject(id) {
   scene.remove(obj.label);
   obj.mesh.geometry.dispose();
   obj.mesh.material.dispose();
+  obj.ring.geometry.dispose();
+  obj.ring.material.dispose();
   obj.trail.geometry.dispose();
   obj.trail.line.material.dispose();
   objects.delete(id);
@@ -326,9 +339,8 @@ function removeObject(id) {
 }
 
 // ---------------------------------------------------------------------------
-// Listener tracking (preview) + ghost markers
+// Listener marker + ghost markers
 // ---------------------------------------------------------------------------
-let listenerConfig = { mode: 'none', anchor: null, offset: { x: 0.5, y: 0.5, z: 0.5 }, groupMembers: [] };
 const ghosts = new Map(); // id -> ghost mesh (preview position)
 
 // World / Listener view (D35/D36). World = listener moves, objects fixed.
@@ -366,11 +378,11 @@ function removeGhost(id) {
 }
 
 function updateGhosts(preview) {
-  const active = preview.listenerConfig && preview.listenerConfig.mode && preview.listenerConfig.mode !== 'none';
+  const hasObjects = preview.objects && Object.keys(preview.objects).length > 0;
   for (const id of [...ghosts.keys()]) {
-    if (!active || !preview.objects || !(id in preview.objects)) removeGhost(id);
+    if (!hasObjects || !preview.objects || !(id in preview.objects)) removeGhost(id);
   }
-  if (!active) return;
+  if (!hasObjects) return;
   for (const [id, pos] of Object.entries(preview.objects || {})) {
     const obj = objects.get(id);
     let g = ghosts.get(id);
@@ -381,27 +393,78 @@ function updateGhosts(preview) {
 }
 
 // controls
-const listenerModeButtons = document.querySelectorAll('#listener .modes button');
-const anchorSelect = document.getElementById('anchor-select');
 const offsetX = document.getElementById('offset-x');
 const offsetY = document.getElementById('offset-y');
 const offsetZ = document.getElementById('offset-z');
+const selectionInfo = document.getElementById('selection-info');
 
-function sendListener(patch) {
-  Object.assign(listenerConfig, patch);
-  sendWs({ type: 'setListener', ...patch });
+// Multi-selection + per-object status (fixed / dynamic / tracked-single).
+const selected = new Set(); // id -> true
+
+function toggleSelect(id) {
+  if (id == null) {
+    if (selected.size) { selected.clear(); updateSelectionUI(); }
+    return;
+  }
+  if (selected.has(id)) selected.delete(id);
+  else selected.add(id);
+  updateSelectionUI();
 }
 
-listenerModeButtons.forEach((btn) => btn.addEventListener('click', () => {
-  listenerModeButtons.forEach((b) => b.classList.remove('active'));
-  btn.classList.add('active');
-  sendListener({ mode: btn.dataset.mode });
+function syncStatusButtons() {
+  const statuses = new Set();
+  for (const id of selected) {
+    const obj = objects.get(id);
+    if (obj) statuses.add(obj.status || 'fixed');
+  }
+  statusButtons.forEach((b) => b.classList.toggle('active', statuses.size === 1 && statuses.has(b.dataset.status)));
+}
+
+function syncOffsetControls() {
+  const single = selected.size === 1 ? objects.get([...selected][0]) : null;
+  const show = single && single.status === 'tracked-single';
+  offsetX.disabled = !show;
+  offsetY.disabled = !show;
+  offsetZ.disabled = !show;
+  if (show && single.offset) {
+    offsetX.value = single.offset.x;
+    offsetY.value = single.offset.y;
+    offsetZ.value = single.offset.z;
+  }
+}
+
+function updateSelectionUI() {
+  for (const [oid, obj] of objects) {
+    obj.ring.visible = selected.has(oid);
+  }
+  const n = selected.size;
+  if (n === 0) {
+    selectionInfo.textContent = 'Click objects to select';
+  } else {
+    const names = [...selected].map((id) => (objects.get(id) ? objects.get(id).nameEl.textContent : id));
+    selectionInfo.textContent = `${n} selected: ${names.join(', ')}`;
+  }
+  syncStatusButtons();
+  syncOffsetControls();
+}
+
+const statusButtons = document.querySelectorAll('#listener button[data-status]');
+statusButtons.forEach((btn) => btn.addEventListener('click', () => {
+  if (!selected.size) return;
+  const status = btn.dataset.status;
+  for (const id of selected) { const o = objects.get(id); if (o) o.status = status; }
+  sendWs({ type: 'set-object-status', ids: [...selected], status });
+  updateSelectionUI();
 }));
 
-anchorSelect.addEventListener('change', () => sendListener({ anchor: anchorSelect.value || null }));
-
 function onOffsetChange() {
-  sendListener({ offset: { x: parseFloat(offsetX.value), y: parseFloat(offsetY.value), z: parseFloat(offsetZ.value) } });
+  if (selected.size !== 1) return;
+  const id = [...selected][0];
+  const obj = objects.get(id);
+  if (!obj || obj.status !== 'tracked-single') return;
+  const offset = { x: parseFloat(offsetX.value), y: parseFloat(offsetY.value), z: parseFloat(offsetZ.value) };
+  obj.offset = offset;
+  sendWs({ type: 'set-object-offset', id, offset });
 }
 offsetX.addEventListener('input', onOffsetChange);
 offsetY.addEventListener('input', onOffsetChange);
@@ -427,28 +490,6 @@ viewButtons.forEach((btn) => btn.addEventListener('click', () => {
   viewMode = btn.dataset.view;
   applyView();
 }));
-
-function populateAnchorSelect(anchorId) {
-  const cur = anchorSelect.value;
-  anchorSelect.innerHTML = '<option value="">(none)</option>';
-  for (const [id, o] of objects) {
-    const opt = document.createElement('option');
-    opt.value = id;
-    opt.textContent = o.labelEl.textContent;
-    anchorSelect.appendChild(opt);
-  }
-  anchorSelect.value = (anchorId && objects.has(anchorId)) ? anchorId : (cur || '');
-}
-
-function syncListenerControls() {
-  listenerModeButtons.forEach((b) => b.classList.toggle('active', b.dataset.mode === listenerConfig.mode));
-  if (listenerConfig.anchor) anchorSelect.value = listenerConfig.anchor;
-  if (listenerConfig.offset) {
-    offsetX.value = listenerConfig.offset.x;
-    offsetY.value = listenerConfig.offset.y;
-    offsetZ.value = listenerConfig.offset.z;
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Legend (with per-object show/hide toggle)
@@ -483,9 +524,25 @@ function addLegendItem(id, data) {
   pos.className = 'pos';
   pos.textContent = '';
 
-  li.append(toggle, swatch, name, pos);
+  const status = document.createElement('span');
+  status.className = 'status';
+  const st0 = data.status || 'fixed';
+  status.textContent = statusLetter(st0);
+  status.dataset.status = st0;
+  status.title = st0;
+
+  li.append(toggle, swatch, name, pos, status);
   legendList.appendChild(li);
-  legendItems.set(id, { li, toggle, swatch, name, pos });
+  legendItems.set(id, { li, toggle, swatch, name, pos, status });
+}
+
+function statusLetter(status) {
+  return status === 'dynamic' ? 'D' : status === 'tracked-single' ? 'T' : 'F';
+}
+
+function updateLegendStatus(id, status) {
+  const it = legendItems.get(id);
+  if (it) { it.status.textContent = statusLetter(status); it.status.dataset.status = status; it.status.title = status; }
 }
 
 function updateLegendItem(obj, x, y, z) {
@@ -582,6 +639,8 @@ function connect() {
     if (m.type === 'snapshot') handleSnapshot(m);
     else if (m.type === 'update') handleUpdate(m);
     else if (m.type === 'object') handleObject(m);
+    else if (m.type === 'object-status') handleObjectStatus(m);
+    else if (m.type === 'object-offset') handleObjectOffset(m);
     else if (m.type === 'bridge') handleBridge(m);
     else if (m.type === 'preview') handlePreview(m);
     else if (m.type === 'bake-status') handleBakeStatus(m);
@@ -623,11 +682,6 @@ function handleSnapshot(m) {
   for (const id of [...objects.keys()]) {
     if (!ids.has(id)) removeObject(id);
   }
-  if (m.listenerConfig) {
-    listenerConfig = m.listenerConfig;
-    syncListenerControls();
-    populateAnchorSelect(m.listenerConfig.anchor);
-  }
   if (m.listener && Number.isFinite(m.listener.x)) {
     listenerTrackPos = { x: m.listener.x, y: m.listener.y, z: m.listener.z };
   } else {
@@ -658,6 +712,23 @@ function handleObject(m) {
     obj.hidden = !!m.hidden;
     applyHidden(obj);
   }
+}
+
+function handleObjectStatus(m) {
+  const ids = Array.isArray(m.ids) ? m.ids : [];
+  for (const id of ids) {
+    const obj = objects.get(id);
+    if (obj) obj.status = m.status;
+    updateLegendStatus(id, m.status);
+  }
+  syncStatusButtons();
+  syncOffsetControls();
+}
+
+function handleObjectOffset(m) {
+  const obj = objects.get(m.id);
+  if (obj && m.offset) obj.offset = m.offset;
+  syncOffsetControls();
 }
 
 let prevPlayhead = null;
@@ -697,7 +768,6 @@ function handleBridge(b) {
 }
 
 function handlePreview(m) {
-  if (m.listenerConfig) listenerConfig = m.listenerConfig;
   worldListener = (m.listenerPos && m.listenerPos.length === 3)
     ? { x: m.listenerPos[0], y: m.listenerPos[1], z: m.listenerPos[2] }
     : null;
@@ -714,6 +784,8 @@ function handleSceneReset() {
   viewMode = 'world';
   viewButtons.forEach((b) => b.classList.toggle('active', b.dataset.view === 'world'));
   for (const id of [...ghosts.keys()]) removeGhost(id);
+  selected.clear();
+  updateSelectionUI();
   applyView();
 }
 
@@ -724,10 +796,16 @@ let dragging = false;
 let orbiting = false;
 let lastX = 0;
 let lastY = 0;
+let pointerStartX = 0;
+let pointerStartY = 0;
+let pointerMoved = false;
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
   lastX = e.clientX;
   lastY = e.clientY;
+  pointerStartX = e.clientX;
+  pointerStartY = e.clientY;
+  pointerMoved = false;
   if (e.button === 1) {
     orbiting = true;
     e.preventDefault();
@@ -738,6 +816,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
 });
 
 renderer.domElement.addEventListener('pointermove', (e) => {
+  if (Math.abs(e.clientX - pointerStartX) > 4 || Math.abs(e.clientY - pointerStartY) > 4) pointerMoved = true;
   if (orbiting) {
     const dx = e.clientX - lastX;
     const dy = e.clientY - lastY;
@@ -764,9 +843,14 @@ renderer.domElement.addEventListener('pointermove', (e) => {
 });
 
 renderer.domElement.addEventListener('pointerup', (e) => {
+  const wasClick = e.button === 0 && !pointerMoved;
   dragging = false;
   orbiting = false;
   renderer.domElement.releasePointerCapture(e.pointerId);
+  if (wasClick) {
+    const hit = pickHover(e.clientX, e.clientY);
+    toggleSelect(hit ? hit.id : null);
+  }
 });
 
 renderer.domElement.addEventListener('pointerleave', () => {

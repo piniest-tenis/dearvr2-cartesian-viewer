@@ -4,9 +4,10 @@ A real-time **3D monitor and scene-coordination tool** for [dearVR PRO 2](https:
 instances across a Reaper session.
 
 It started as a **read-only** monitor (see every dearVR object as a colored, width-scaled sphere in a
-shared 3D scene), and now adds **scene coordination**: a virtual **listener** that tracks a character
-(or a group centroid), and a **bake** step that writes each object's dearVR automation so the scene
-stays spatially coherent as the listener/characters move.
+shared 3D scene), and now adds **scene coordination**: a virtual **listener** whose path you author on
+a dedicated Listener track, plus a **bake** step that writes each object's dearVR automation so the
+scene stays coherent as the listener moves. Each object is **fixed** (world-pinned), **dynamic**
+(free), or **tracked-single** (bound to the listener at a fixed offset).
 
 ```
 Reaper (dearVR × N + Listener track + SceneCoordinator VST)
@@ -58,9 +59,12 @@ This installs `osc` and `ws` — the only two Node dependencies.
 ### 3. Build & install the SceneCoordinator VST
 
 The companion VST is **SceneCoordinator** (a JUCE plugin built with the `audio-plugin-coder`
-framework). It is a **control-only, audio-passthrough** plugin that holds the tracking essentials —
-**Track Mode** (Off/Single/Group), **Anchor** (which object), and **Offset X/Y/Z** — as plain scalar
-parameters, so the tracking config is stored **inside the `.rpp`**.
+framework). It is a **control-only, audio-passthrough** plugin that carries the scene config as plain
+scalar parameters, so it is stored **inside the `.rpp`**.
+
+> The current VST param set (`Track Mode` Off/Single/Group, `Anchor`, `Offset X/Y/Z`) predates the
+> fixed/dynamic/tracked-single model and needs updating to per-object status + offsets. See the
+> "VST wiring status" note in step 5.
 
 From the `audio-plugin-coder` repo:
 
@@ -114,8 +118,7 @@ In your project:
    the track **`Listener`** (any name containing "listener", case-insensitive). This track is the
    virtual listener: its dearVR X/Y/Z is `P_listener`, and it is excluded from the object list.
 3. **Add the SceneCoordinator VST** on its own dedicated track (it does nothing to audio; it is a
-   config carrier). Set **Track Mode / Anchor / Offset** here if you want the tracking to live in the
-   project — see the note below.
+   config carrier). Its param set is being updated to match the current model — see the note below.
 4. **Run the bridge** — *Actions → Show action list → New action… → Load ReaScript* → pick
    `bridge/dearvr-monitor-bridge.lua` → **Run**. It prints its state-file path to the ReaScript
    console and starts polling ~10 Hz using only Reaper's built-in `io` (no LuaSocket).
@@ -126,7 +129,7 @@ Stop the bridge: *Actions → Show action list → ReaScript: Close all running 
 
 > **VST wiring status:** the SceneCoordinator VST is built, installed, and stores its parameters in
 > the `.rpp`. Wiring the bridge to *read* those parameters (and write back to them) is the next
-> integration step — **today, tracking is driven from the viewer's Listener panel** and persisted to
+> integration step — **today, object status and offsets are driven from the viewer** and persisted to
 > `relay/scene.json`. Treat the VST as the authoritative *store* of the config; the viewer is the
 > live *remote* until that wiring lands.
 
@@ -157,44 +160,43 @@ This is the original mode and always available — the viewer *shows* positions 
 
 ### B. Scene coordination
 
-#### 1. Object modes (how each object behaves)
+#### 1. Object status (how each object behaves)
 
-Stored per object in the scene model. Only `scene-fixed` is exposed in the UI today (it is the
-default); the others are implemented in the bake engine.
+Click objects in the viewer to **multi-select**, then assign one of three statuses:
 
-| Mode | `world_i(t)` | Bake behavior |
+| Status | `world_i(t)` | Bake behavior |
 | --- | --- | --- |
-| **scene-fixed** *(default)* | constant (pinned) | dearVR automation **generated** to keep it world-fixed |
-| **fluid, preserve-world-path** | its existing Reaper automation | re-baked (inverse listener) to preserve its world path |
-| **fluid, ride-listener** | its dearVR automation is left untouched | moves *with* the listener, on top of its own motion |
-| **tracked anchor** | ground-truth input | baked to a constant (the offset) within the span |
+| **fixed** *(default)* | constant (pinned) | dearVR automation **generated** = `R⁻¹·(world_i − P)` to hold it world-fixed |
+| **dynamic** | its authored Reaper automation | untouched — moves freely, not bound to the listener |
+| **tracked-single** | `P + R·offset_i` (listener-local) | dearVR = `center + offset_i` (a constant) |
 
-**Affixing an object in space = `scene-fixed`.** Because it's the default, you don't select anything —
-you place the object at its intended world position, let the tool capture it, then bake so the object
-holds still while the listener moves (see the workflow below).
+- **fixed** — the object is pinned in the world; the bake moves it opposite the listener so it holds
+  its world position. Selected objects show a ring; the legend shows a status letter (F/D/T).
+- **dynamic** — the object's dearVR automation is left exactly as authored.
+- **tracked-single** — the object rides the listener at a fixed, per-object offset (set with the
+  X/Y/Z sliders, enabled when exactly one tracked object is selected). Multiple tracked objects each
+  carry their own offset.
 
-#### 2. Listener tracking
+**Affixing an object = set it to `fixed`** (the default). Place it at its intended world position,
+let the tool capture it, then bake so it holds still while the listener moves.
 
-In the viewer's **Listener** panel:
+#### 2. Listener motion
 
-- **Off / Single / Group** — track nothing, one anchor object, or the centroid of a group.
-- **Anchor** — the object (or group members) the listener follows.
-- **Offset X/Y/Z** — where the listener sits relative to the anchor.
-
-The same settings map to the **SceneCoordinator VST** parameters (`Track Mode`, `Anchor`,
-`Offset X/Y/Z`), so they can be stored in the `.rpp`.
+The listener's path is **authored on the Listener track** (its dearVR X/Y/Z automation). The tool
+reads that automation as `P_listener(t)`; the listener **faces its direction of motion**. There is no
+"listener follows an object" mode — objects bind to the listener, never the reverse.
 
 #### 3. World vs. Listener view
 
-- **World view** *(default)* — objects stay fixed at their world positions; the **listener moves**
-  to `anchor + offset`, facing the anchor. This is the intuitive "listener walks through the scene".
+- **World view** *(default)* — the listener marker moves along its authored path; the intuitive
+  "listener walks through the scene".
 - **Listener view** — the DearVR-native view (listener pinned at origin, objects around it). Use it to
   verify what the bake actually wrote to the tracks.
 
 #### 4. Preview → Apply → Commit
 
-1. **Preview** is automatic (dry-run): the viewer re-renders the scene for the current tracking
-   config — nothing is written.
+1. **Preview** is automatic (dry-run): the viewer shows where each object will land after the bake —
+   nothing is written.
 2. **Apply to Reaper** — writes a `bake` command to the command file (still no Reaper changes yet).
 3. **Commit** — in Reaper, run **`dearvr-writeback.lua`**. It:
    - refuses unless transport is **stopped**,
@@ -204,15 +206,16 @@ The same settings map to the **SceneCoordinator VST** parameters (`Track Mode`, 
 
 #### 5. Drift detection & re-import
 
-The scene model captures each object's world position and fingerprints the automation. If the current
-dearVR positions no longer match the captured world (you hand-edited automation), the tool warns on
-**Apply** and you can **re-import** to re-capture world paths from the current automation.
+The scene model captures each **fixed** object's world position and fingerprints the automation. If a
+fixed object's current position no longer matches its captured world (you hand-edited automation), the
+tool warns on **Apply** and you can **re-import** to re-capture world positions from the current
+automation.
 
 #### 6. Scene reset (multi-scene compositions)
 
-**"New Scene"** returns the tool to a neutral "receive" state: tracking → Off, world positions
-re-captured, preview cleared, listener back at center. It is tool-side only — it does **not** un-bake
-the previous scene's automation (revert via Reaper undo) and does **not** touch the transport.
+**"New Scene"** returns the tool to a neutral "receive" state: every object → `fixed`, offsets reset
+to center, world positions re-captured, preview cleared. It is tool-side only — it does **not**
+un-bake the previous scene's automation (revert via Reaper undo) and does **not** touch the transport.
 
 #### 7. Motion trails & playhead
 
@@ -225,7 +228,7 @@ trails so they reflect the correct positions at the new time.
 | File | Purpose |
 | --- | --- |
 | `relay/config.json` | per-project display overrides (hidden objects, color, axis convention) |
-| `relay/scene.json` | the **world-space scene model** — object modes, world paths, listener tracking config |
+| `relay/scene.json` | the **world-space scene model** — per-object status, world paths (fixed), offsets (tracked) |
 | `<tmp>/dearvr-monitor/state.json` | bridge → relay live state (positions, transport, playhead) |
 | `<tmp>/dearvr-monitor/command.json` | relay → bridge commands (bake), atomic + monotonic id |
 
@@ -233,15 +236,15 @@ trails so they reflect the correct positions at the new time.
 
 ### D. Current limitations (honest status)
 
-- **Static bake**: the bake currently emits a single position per object at `t=0` (a pinned snapshot
-  for the listener's current position). Full **time-varying** bake across the listener's motion span is
-  the next major piece of work.
-- **Per-object mode UI**: only `scene-fixed` is reachable today; the `fluid-*` / `tracked-anchor`
-  modes are implemented in the engine but not yet exposed in the viewer.
-- **VST ↔ bridge wiring**: the VST stores config but is not yet read/written by the bridge (see the
-  note in setup step 5).
-- **Listener-track write side**: the bridge *reads* the Listener track but does not yet write the
-  derived path into it during tracking.
+- **VST ↔ bridge wiring**: the SceneCoordinator VST stores config in the `.rpp` but is not yet
+  read/written by the bridge — object status/offsets are driven from the viewer and stored in
+  `relay/scene.json` (see the note in setup step 5). The VST's param set also needs updating to match
+  the fixed/dynamic/tracked-single model.
+- **World-view object rendering**: the World view moves the listener marker, but objects still render
+  at their live DearVR positions; fully re-rendering fixed/tracked objects at their world positions is
+  a follow-up.
+- **Listener-track write side**: the bridge *reads* the Listener track's automation (the listener
+  path) but does not write to it.
 
 ---
 
@@ -257,7 +260,7 @@ trails so they reflect the correct positions at the new time.
 | `native/` | Electron always-on-top window wrapping the viewer |
 | `docs/` | `transport-protocol.md`, `dearvr-param-surface.md`, `reaper-write-spike.md` |
 | `spec-dearvr-object-monitor.md` | the v1 read-only monitor design spec (decisions log) |
-| `spec-scene-coordination.md` | the scene-coordination design spec (decisions D1–D39) |
+| `spec-scene-coordination.md` | the scene-coordination design spec (decisions D1–D44) |
 | `launch.js` / `launch.bat` | one-command launcher |
 | `launch-native.bat` | one-command native-window launcher |
 

@@ -15,11 +15,9 @@ function check(name, cond) {
 
 const sm = new SceneModel(file);
 sm.ensureObject('{guid1}', 'Fipa');
-sm.setObjectMode('{guid1}', 'tracked-anchor');
+sm.setObjectMode('{guid1}', 'tracked-single');
+sm.setObjectOffset('{guid1}', { x: 0.5, y: 0.5, z: 0.7 });
 sm.setObjectWorld('{guid1}', [{ t: 0, x: 0.5, y: 0.5, z: 0.5 }, { t: 1, x: 0.6, y: 0.5, z: 0.5 }]);
-sm.setListenerMode('single');
-sm.setListenerAnchor('{guid1}');
-sm.setListenerOffset(0.5, 0.5, 0.5);
 sm.setFingerprint('{guid1}', 'abc123');
 sm.setProjectFingerprint('proj-hash');
 sm.setTrackGuids(['{guid1}']);
@@ -27,13 +25,13 @@ sm.save();
 
 const sm2 = new SceneModel(file);
 check('object persisted', !!sm2.data.objects['{guid1}']);
-check('mode persisted', sm2.getObjectMode('{guid1}') === 'tracked-anchor');
+check('mode persisted', sm2.getObjectMode('{guid1}') === 'tracked-single');
+check('offset persisted', Math.abs(sm2.getObjectOffset('{guid1}').z - 0.7) < 1e-6);
 check('world persisted (2 keyframes)', sm2.getObjectWorld('{guid1}').length === 2);
-check('listener mode persisted', sm2.data.listener.mode === 'single');
-check('listener anchor persisted', sm2.data.listener.anchor === '{guid1}');
 check('fingerprint persisted', sm2.getFingerprint('{guid1}') === 'abc123');
 check('project fingerprint persisted', sm2.data.project.fingerprint === 'proj-hash');
 check('invalid mode rejected', (() => { try { sm2.setObjectMode('{guid1}', 'bogus'); return false; } catch (e) { return true; } })());
+check('offset sanitized to [0,1]', (() => { sm2.setObjectOffset('{guid1}', { x: 5, y: -1, z: 0.5 }); const o = sm2.getObjectOffset('{guid1}'); return o.x === 1 && o.y === 0; })());
 
 console.log(fail === 0 ? '\nALL PASS' : `\n${fail} FAILED`);
 process.exit(fail === 0 ? 0 : 1);

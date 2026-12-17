@@ -1,5 +1,6 @@
 relay/node_modules/
 native/node_modules/
 relay/config.json
+relay/scene.json
 *.log
 _t*

@@ -35,18 +35,26 @@ bridge offline ~3 s later.
 {
   "version": "0.1.0",
   "transport": 1,
+  "playhead": 12.34,
   "objects": [
     { "id": "<trackGUID>", "label": "Syd", "mode": 0,
-      "x": 0.505, "y": 0.5, "z": 0.56, "seq": 42, "alive": 1 }
-  ]
+      "x": 0.505, "y": 0.5, "z": 0.56, "width": 0.13, "alive": 1 }
+  ],
+  "listener": {
+    "id": "<trackGUID>", "label": "Listener", "x": 0.5, "y": 0.5, "z": 0.5,
+    "path": [ { "t": 0, "x": 0.5, "y": 0.5, "z": 0.5 }, { "t": 1, "x": 0.7, "y": 0.5, "z": 0.5 } ]
+  }
 }
 ```
 
 - `id` = the Reaper **track GUID** with `{}` braces stripped (stable across reordering/renaming).
 - `x/y/z` normalized 0–1 (params 4/5/6); `mode` = Coordinate System (param 0).
 - `alive=0` when a cached track pointer goes stale → the relay greys the object.
-- Written **atomically** (tmp + rename) at ~20 Hz; empty/duplicate track names disambiguated.
-- `transport` = 1 (playing) / 0 (stopped), only meaningful as a paused-vs-live indicator.
+- `playhead` = `reaper.GetPlayPosition()` seconds (drives the viewer's transport/trail display).
+- `listener` = the "Listener"-named DearVR marker track. `x/y/z` is its current position; `path` is
+  its full X/Y/Z automation envelope merged to a time grid (the authored listener path the bake uses).
+- Written **atomically** (tmp + rename) at ~10–20 Hz; empty/duplicate track names disambiguated.
+- `transport` = 1 (playing) / 0 (stopped).
 
 ## Why a file instead of UDP/OSC?
 
