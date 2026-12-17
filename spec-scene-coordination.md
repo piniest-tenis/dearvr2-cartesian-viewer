@@ -189,8 +189,9 @@ authenticated command file (nonce).
 - Hand-edit between bakes → fingerprint mismatch → warn + re-import.
 - Tempo/timebase change → baked points are absolute-time; documented tempo-dependency (re-bake
   after tempo edits).
-- Polar-mode instance → Cartesian writes verified by spike; else force/validate Cartesian before
-  bake.
+- Polar-mode instance → **spike-verified: Cartesian writes are NOT honored in polar mode** (the
+  value round-trips at the DAW level, but panning doesn't change until switched back to Cartesian).
+  The bake forces Cartesian mode (Coordinate System param 0 = 0) on each baked instance first.
 
 ---
 
@@ -226,6 +227,7 @@ authenticated command file (nonce).
 | D26 | Matrix                  | Orthonormal transpose inverse + epsilon clamps; degenerate-facing fallback                    | Numerical stability; look-at degeneracy                                   | Red Team  | 2026-12-17 |
 | D27 | Active span def         | Union of anchor-motion + offset-keyframe spans                                               | Stationary anchor with moving offset                                       | Red Team  | 2026-12-17 |
 | D28 | Polish bundle           | Sparse scene storage, `Undo_OnStateChangeEx`, project fingerprint, linear shapes              | Minor robustness polish                                                   | Red Team  | 2026-12-17 |
+| D32 | Cartesian forcing       | Bake forces Cartesian mode (param 0 = 0) on each baked instance before writing X/Y/Z           | Spike-verified: Cartesian writes are not honored in polar mode             | Interview | 2026-12-17 |
 | D29 | Coordinator VST         | JUCE VST holds tracking essentials (on/off, mode, anchor, offset X/Y/Z) as scalar params        | Config lives in the .rpp; can't be orphaned from the session               | Interview | 2026-12-17 |
 | D30 | Config authority        | VST authoritative for tracking config; viewer is a display/remote                                | Project is the record, tool is the renderer                                | Interview | 2026-12-17 |
 | D31 | Modes storage           | Per-object modes stay in the scene model for v1; ProjExtState/VST-chunk later                   | Minimal VST scope; modes are secondary and re-derivable                     | Interview | 2026-12-17 |
