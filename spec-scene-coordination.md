@@ -211,6 +211,24 @@ authenticated command file (nonce).
 **Non-goals:** does not un-bake the previous scene's automation (that's the user's data, reverted
 via Reaper undo); does not control Reaper's transport/playhead (the tool reads it, never writes it).
 
+## 9c. World-Space View (listener moves, objects fixed)
+
+**Problem:** the viewer renders DearVR's listener-relative space — the listener is pinned at the
+origin and the objects move around it. For a moving listener this is the wrong mental model and is
+visually confusing.
+
+**Concept:** a **World / Listener** view toggle, defaulting to **World**.
+
+- **World view:** objects are drawn at their *world* positions (scene model, fixed); the listener
+  is a moving object drawn at its derived position (`anchor world + offset`), oriented to face the
+  anchor. When tracking, the listener visibly walks through the fixed scene.
+- **Listener view:** the DearVR-native view (current behavior) — listener at the origin, objects at
+  their DearVR coords. Useful to verify what the bake actually wrote to the tracks.
+
+**Data:** the relay broadcasts the scene model's world positions + the listener's world position;
+the viewer toggles between the two placements. The listener marker (wireframe sphere + facing
+cone) is repositioned and re-oriented in world view.
+
 ---
 
 ## 10. Decisions Log
@@ -251,6 +269,8 @@ via Reaper undo); does not control Reaper's transport/playhead (the tool reads i
 | D31 | Modes storage           | Per-object modes stay in the scene model for v1; ProjExtState/VST-chunk later                   | Minimal VST scope; modes are secondary and re-derivable                     | Interview | 2026-12-17 |
 | D33 | Scene reset             | `reset-scene` clears tracking + re-captures world + resets listener display, tool-side          | Multi-scene compositions need a neutral "receive" state                      | Interview | 2026-12-17 |
 | D34 | Scene reset scope       | Reset is tool-side only (no Reaper writes; no un-bake; no transport control)                    | Previous automation is the user's data; the tool never writes the playhead   | Interview | 2026-12-17 |
+| D35 | World view default      | World-space view is default: objects at world positions, listener is a moving object            | Listener-relative rendering is the wrong mental model for a moving listener   | Interview | 2026-12-17 |
+| D36 | View toggle             | World / Listener toggle; Listener view shows DearVR coords for bake verification                | Both views are useful: intuition (world) vs. verification (listener)         | Interview | 2026-12-17 |
 
 ---
 

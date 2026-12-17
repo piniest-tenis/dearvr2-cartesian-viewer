@@ -149,6 +149,13 @@ html, body {
   border: none; border-radius: 4px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
 }
 #apply-btn:hover { filter: brightness(1.1); }
+#reset-btn {
+  width: 100%; margin-top: 4px; padding: 5px 0; background: var(--panel); color: var(--dim);
+  border: 1px solid var(--border); border-radius: 4px; font: inherit; font-size: 11px; cursor: pointer;
+}
+#reset-btn:hover { border-color: var(--warn); color: var(--warn); }
+#listener .view-modes { margin-bottom: 4px; }
+#listener .view-modes button.active { border-color: var(--good); color: var(--good); }
 #listener .hint { font-size: 10px; color: var(--dim); margin-top: 6px; line-height: 1.4; }
 
 /* --- object labels --- */

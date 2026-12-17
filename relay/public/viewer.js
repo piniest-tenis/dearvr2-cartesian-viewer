@@ -68,23 +68,21 @@ function makeObjectLabel(name) {
   return { el, nameEl, coordsEl };
 }
 
+const listenerGroup = new THREE.Group();
 const listener = new THREE.Mesh(
   new THREE.SphereGeometry(0.043, 12, 8),
   new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true })
 );
-scene.add(listener);
-
 const listenerCone = new THREE.Mesh(
   new THREE.ConeGeometry(0.073, 0.183, 10),
   new THREE.MeshBasicMaterial({ color: 0x9ec7ff, wireframe: true })
 );
 listenerCone.rotation.x = -Math.PI / 2; // point +Z (front)
 listenerCone.position.z = 0.117;
-scene.add(listenerCone);
-
 const listenerLabel = new CSS2DObject(makeLabel('Listener'));
 listenerLabel.position.set(0, 0.15, 0);
-listener.add(listenerLabel);
+listenerGroup.add(listener, listenerCone, listenerLabel);
+scene.add(listenerGroup);
 
 // ---------------------------------------------------------------------------
 // Coordinate mapping
@@ -292,6 +290,26 @@ function removeObject(id) {
 let listenerConfig = { mode: 'none', anchor: null, offset: { x: 0.5, y: 0.5, z: 0.5 }, groupMembers: [] };
 const ghosts = new Map(); // id -> ghost mesh (preview position)
 
+// World / Listener view (D35/D36). World = listener moves, objects fixed.
+let viewMode = 'world';
+let worldListener = null;     // {x,y,z} — derived listener world position (tracking)
+let listenerTrackPos = null;  // {x,y,z} — the Listener track's authored position
+
+function positionListenerMarker(x, y, z) {
+  listenerGroup.position.copy(toWorld(x, y, z));
+}
+
+function applyView() {
+  if (viewMode === 'world') {
+    if (worldListener) positionListenerMarker(worldListener.x, worldListener.y, worldListener.z);
+    else if (listenerTrackPos) positionListenerMarker(listenerTrackPos.x, listenerTrackPos.y, listenerTrackPos.z);
+    else positionListenerMarker(0.5, 0.5, 0.5);
+  } else {
+    // DearVR/listener view: listener at the origin.
+    positionListenerMarker(0.5, 0.5, 0.5);
+  }
+}
+
 function makeGhost() {
   const ghost = new THREE.Mesh(
     new THREE.SphereGeometry(MARKER_R * 1.4, 12, 8),
@@ -354,6 +372,20 @@ applyBtn.addEventListener('click', () => {
   sendWs({ type: 'apply' });
   bakeStatus.textContent = 'bake written — run dearvr-writeback.lua in Reaper';
 });
+
+const resetBtn = document.getElementById('reset-btn');
+resetBtn.addEventListener('click', () => {
+  sendWs({ type: 'reset-scene' });
+  bakeStatus.textContent = 'scene reset';
+});
+
+const viewButtons = document.querySelectorAll('#listener .view-modes button');
+viewButtons.forEach((btn) => btn.addEventListener('click', () => {
+  viewButtons.forEach((b) => b.classList.remove('active'));
+  btn.classList.add('active');
+  viewMode = btn.dataset.view;
+  applyView();
+}));
 
 function populateAnchorSelect(anchorId) {
   const cur = anchorSelect.value;
@@ -512,6 +544,7 @@ function connect() {
     else if (m.type === 'bridge') handleBridge(m);
     else if (m.type === 'preview') handlePreview(m);
     else if (m.type === 'bake-status') handleBakeStatus(m);
+    else if (m.type === 'scene-reset') handleSceneReset(m);
   };
 
   ws.onclose = () => {
@@ -555,8 +588,11 @@ function handleSnapshot(m) {
     populateAnchorSelect(m.listenerConfig.anchor);
   }
   if (m.listener && Number.isFinite(m.listener.x)) {
-    listener.position.copy(toWorld(m.listener.x, m.listener.y, m.listener.z));
+    listenerTrackPos = { x: m.listener.x, y: m.listener.y, z: m.listener.z };
+  } else {
+    listenerTrackPos = null;
   }
+  applyView();
   handleBridge(m.bridge);
 }
 
@@ -598,11 +634,23 @@ function handleBridge(b) {
 
 function handlePreview(m) {
   if (m.listenerConfig) listenerConfig = m.listenerConfig;
+  worldListener = (m.listenerPos && m.listenerPos.length === 3)
+    ? { x: m.listenerPos[0], y: m.listenerPos[1], z: m.listenerPos[2] }
+    : null;
   updateGhosts(m);
+  applyView();
 }
 
 function handleBakeStatus(m) {
   bakeStatus.textContent = `command #${m.commandId} — ${m.objectCount} object(s). Run dearvr-writeback.lua in Reaper.`;
+}
+
+function handleSceneReset() {
+  worldListener = null;
+  viewMode = 'world';
+  viewButtons.forEach((b) => b.classList.toggle('active', b.dataset.view === 'world'));
+  for (const id of [...ghosts.keys()]) removeGhost(id);
+  applyView();
 }
 
 // ---------------------------------------------------------------------------

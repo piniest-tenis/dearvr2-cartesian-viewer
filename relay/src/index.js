@@ -202,6 +202,23 @@ wss.on('connection', (ws) => {
       }
       sceneModel.save();
       broadcast({ type: 're-imported', objectCount: state.objects.size });
+    } else if (msg.type === 'reset-scene') {
+      // Return to a neutral "receive" state for the next scene (D33/D34).
+      listenerConfig.mode = 'none';
+      listenerConfig.anchor = null;
+      listenerConfig.offset = { x: 0.5, y: 0.5, z: 0.5 };
+      listenerConfig.groupMembers = [];
+      sceneModel.setListenerMode('none');
+      sceneModel.setListenerAnchor(null);
+      sceneModel.setListenerOffset(0.5, 0.5, 0.5);
+      sceneModel.setListenerGroup([]);
+      for (const [id, o] of state.objects) {
+        sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
+      }
+      sceneModel.save();
+      log('scene reset');
+      broadcast({ type: 'scene-reset' });
+      broadcastPreview();
     }
   });
 
