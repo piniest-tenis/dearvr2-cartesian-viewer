@@ -619,6 +619,22 @@ function handleObject(m) {
   }
 }
 
+let prevPlayhead = null;
+
+function formatTime(sec) {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function clearTrails() {
+  for (const obj of objects.values()) {
+    obj.history.length = 0;
+    obj.history.push(obj.mesh.position.clone());
+    pushTrail(obj);
+  }
+}
+
 function handleBridge(b) {
   if (!b) return;
   if (b.online === false) {
@@ -626,8 +642,14 @@ function handleBridge(b) {
   } else if (ws && ws.readyState === 1) {
     setStatus('ok', 'connected');
   }
-  if (b.transport !== undefined) {
-    transportEl.textContent = b.transport === 1 ? 'playing' : 'stopped';
+  if (b.playhead !== undefined && Number.isFinite(b.playhead)) {
+    if (prevPlayhead !== null) {
+      const dt = b.playhead - prevPlayhead;
+      if (dt < -0.05 || dt > 1.0) clearTrails(); // rewind or forward seek/scrub
+    }
+    prevPlayhead = b.playhead;
+    const label = b.transport === 1 ? 'playing ' : '';
+    transportEl.textContent = label + formatTime(b.playhead);
     transportEl.classList.remove('hidden');
   }
 }

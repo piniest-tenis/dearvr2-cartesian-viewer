@@ -37,6 +37,11 @@ class FileSource {
       if (t !== b.transport) { b.transport = t; transportChanged = true; }
     }
 
+    let playheadChanged = false;
+    if (data.playhead !== undefined && Number.isFinite(data.playhead)) {
+      if (data.playhead !== b.playhead) { b.playhead = data.playhead; playheadChanged = true; }
+    }
+
     const objects = Array.isArray(data.objects) ? data.objects : [];
     b.objectCount = objects.length;
 
@@ -75,7 +80,7 @@ class FileSource {
       }
     }
 
-    return { changed, transportChanged };
+    return { changed, transportChanged, playheadChanged };
   }
 }
 

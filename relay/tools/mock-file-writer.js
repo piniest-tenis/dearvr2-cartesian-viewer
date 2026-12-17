@@ -16,10 +16,12 @@ const FILE = arg('--file', path.join(os.tmpdir(), 'dearvr-monitor', 'state.json'
 const ids = ['{Syd-guid-0001}', '{Doug-guid-0002}', '{Voice-guid-0003}'];
 const labels = { '{Syd-guid-0001}': 'Syd', '{Doug-guid-0002}': 'Doug', '{Voice-guid-0003}': 'Voice' };
 let seq = 0;
+let ph = 0;
 
 fs.mkdirSync(path.dirname(FILE), { recursive: true });
 
 function write() {
+  ph += 0.05; // advancing playhead (seconds), mimicking playback
   const t = Date.now() / 1000;
   const objects = ids.map((id, i) => ({
     id,
@@ -35,6 +37,7 @@ function write() {
   const data = {
     version: '0.1.0',
     transport: 1,
+    playhead: Math.round(ph * 100) / 100,
     objects,
     listener: { id: '{Listener-guid}', label: 'Listener', x: 0.5, y: 0.5, z: 0.5 }
   };

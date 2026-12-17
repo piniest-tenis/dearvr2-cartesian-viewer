@@ -115,7 +115,7 @@ local function tick()
     local ps = reaper.GetPlayState()
     local transport = (ps == 1 or ps == 5) and 1 or 0
 
-    local parts = { '{"version":"0.1.0","transport":' .. transport .. ',"objects":[' }
+    local parts = { '{"version":"0.1.0","transport":' .. transport .. ',"playhead":' .. fmt(reaper.GetPlayPosition()) .. ',"objects":[' }
     local first = true
     for _, inst in ipairs(instances) do
       local valid = reaper.ValidatePtr2(0, inst.track, "MediaTrack*")

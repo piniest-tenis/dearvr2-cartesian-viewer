@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "project": {
+    "fingerprint": null,
+    "trackGuids": []
+  },
+  "listener": {
+    "mode": "none",
+    "anchor": null,
+    "offset": {
+      "x": 0.5,
+      "y": 0.5,
+      "z": 0.5
+    },
+    "groupMembers": []
+  },
+  "objects": {
+    "C6F71696-E827-40C7-BA67-53917C76E42C": {
+      "label": "C6F71696-E827-40C7-BA67-53917C76E42C",
+      "mode": "scene-fixed",
+      "world": [
+        {
+          "t": 0,
+          "x": 0.5421,
+          "y": 0.5,
+          "z": 0.577
+        }
+      ]
+    }
+  },
+  "fingerprints": {}
+}

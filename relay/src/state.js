@@ -16,7 +16,7 @@ class State {
     this.config = config;
     this.objects = new Map(); // stableId -> object
     this.listener = null;     // { id, label, x, y, z } — the Listener marker track
-    this.bridge = { online: false, lastSeen: 0, transport: 0, version: null, objectCount: 0 };
+    this.bridge = { online: false, lastSeen: 0, transport: 0, playhead: 0, version: null, objectCount: 0 };
   }
 
   ensureObject(id) {

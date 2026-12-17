@@ -277,7 +277,9 @@ setInterval(() => {
   const r = fileSource.poll();
   if (!r) return;
   for (const id of r.changed) queueUpdate(id);
-  if (r.transportChanged) broadcast({ type: 'bridge', online: state.bridge.online, transport: state.bridge.transport });
+  if (r.transportChanged || r.playheadChanged) {
+    broadcast({ type: 'bridge', online: state.bridge.online, transport: state.bridge.transport, playhead: state.bridge.playhead });
+  }
 }, 33);
 log(`file source watching ${FILE_PATH}`);
 

@@ -229,6 +229,19 @@ visually confusing.
 the viewer toggles between the two placements. The listener marker (wireframe sphere + facing
 cone) is repositioned and re-oriented in world view.
 
+## 9d. Playhead Tracking (trail unwind)
+
+**Problem:** the viewer doesn't track the playhead, so rewinding or scrubbing leaves stale motion
+trails and doesn't reflect the correct positions at the new time.
+
+**Concept:** the bridge sends the playhead position (seconds); the viewer tracks it and clears the
+motion trails when the playhead is discontinuous (a rewind, or a forward jump > 1 s — i.e. a scrub
+or seek). During continuous playback the trails accumulate normally, showing the evolution of each
+object over time.
+
+**Data:** bridge → `playhead` (seconds) in the state file; relay exposes + broadcasts it; the viewer
+shows the time and unwinds trails on discontinuity.
+
 ---
 
 ## 10. Decisions Log
@@ -271,6 +284,8 @@ cone) is repositioned and re-oriented in world view.
 | D34 | Scene reset scope       | Reset is tool-side only (no Reaper writes; no un-bake; no transport control)                    | Previous automation is the user's data; the tool never writes the playhead   | Interview | 2026-12-17 |
 | D35 | World view default      | World-space view is default: objects at world positions, listener is a moving object            | Listener-relative rendering is the wrong mental model for a moving listener   | Interview | 2026-12-17 |
 | D36 | View toggle             | World / Listener toggle; Listener view shows DearVR coords for bake verification                | Both views are useful: intuition (world) vs. verification (listener)         | Interview | 2026-12-17 |
+| D37 | Playhead tracking       | Bridge sends the playhead position (seconds); relay exposes + broadcasts it                     | Trails must follow the playhead, not wall-clock                                | Interview | 2026-12-17 |
+| D38 | Trail unwind            | Viewer clears motion trails on playhead discontinuity (rewind or forward jump > 1 s)             | Rewind/scrub should unwind trails to the new time                              | Interview | 2026-12-17 |
 
 ---
 
