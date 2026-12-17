@@ -42,7 +42,7 @@
       } else if (m.type === 'update' && objs[m.id]) {
         Object.assign(objs[m.id], m);
         render();
-      } else if (m.type === 'overrides' && objs[m.id]) {
+      } else if ((m.type === 'overrides' || m.type === 'object') && objs[m.id]) {
         Object.assign(objs[m.id], m);
         render();
       } else if (m.type === 'bridge') {

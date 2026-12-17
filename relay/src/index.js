@@ -133,9 +133,15 @@ udp.on('message', (msg) => {
   } else if (addr[0] === 'objmap' && addr[1]) {
     // /objmap/<stableId>  <label> <mode>
     const id = addr[1];
-    if (val(0) !== undefined) config.setOverride(id, { label: String(val(0)) });
+    let labelChanged = false;
+    if (val(0) !== undefined) {
+      const before = state.objects.get(id) ? state.objects.get(id).label : undefined;
+      const eff = state.setSourceLabel(id, String(val(0)));
+      labelChanged = before !== eff;
+    }
     const o = state.objects.get(id);
     if (o && val(1) !== undefined) o.mode = sanitizeInt(val(1), 0);
+    if (labelChanged && o) broadcast({ type: 'object', id, label: o.label, color: o.color, hidden: o.hidden });
   } else if (addr[0] === 'bridge') {
     const sub = addr[1];
     if (sub === 'heartbeat') {

@@ -8,6 +8,9 @@ function shortId(id) {
 }
 
 // Authoritative in-memory state: object positions, staleness, and bridge health.
+//
+// Label precedence (override-wins): effective `label` = user override ?? source label (from the
+// bridge's /objmap, i.e. the track name) ?? shortId.
 class State {
   constructor(config) {
     this.config = config;
@@ -17,24 +20,33 @@ class State {
 
   ensureObject(id) {
     if (!this.objects.has(id)) {
-      const o = {
+      const src = shortId(id);
+      const ov = this.config.getOverride(id) || {};
+      this.objects.set(id, {
         id,
-        label: shortId(id),
-        color: autoColor(this.objects.size),
-        hidden: false,
+        sourceLabel: src,
+        label: ov.label || src,
+        color: ov.color || autoColor(this.objects.size),
+        hidden: !!ov.hidden,
         mode: 0, // Coordinate System flag
         x: 0.5, y: 0.5, z: 0.5,
         seq: -1,
         alive: true,
         stale: false,
         lastSeen: Date.now()
-      };
-      const ov = this.config.getOverride(id);
-      if (ov) Object.assign(o, ov);
-      this.objects.set(id, o);
-      log(`new object ${id} -> "${o.label}"`);
+      });
+      log(`new object ${id} -> "${ov.label || src}"`);
     }
     return this.objects.get(id);
+  }
+
+  // Bridge-provided label (track name). Returns the effective label.
+  setSourceLabel(id, label) {
+    const o = this.ensureObject(id);
+    o.sourceLabel = label;
+    const ov = this.config.getOverride(id);
+    if (!ov || !ov.label) o.label = label;
+    return o.label;
   }
 
   // Returns true when the position changed and should be broadcast.
@@ -66,7 +78,10 @@ class State {
   }
 
   applyOverride(id, patch) {
-    Object.assign(this.ensureObject(id), patch);
+    const o = this.ensureObject(id);
+    if (patch.label !== undefined) o.label = patch.label;
+    if (patch.color !== undefined) o.color = patch.color;
+    if (patch.hidden !== undefined) o.hidden = patch.hidden;
   }
 
   snapshot() {
