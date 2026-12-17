@@ -1,0 +1,171 @@
+-- dearvr-writeback.lua
+-- Applies a "bake" command (relay -> bridge command file) to the tracks' X/Y/Z
+-- automation envelopes. DESTRUCTIVE — writes automation.
+--
+-- Run:  Actions -> Show action list -> New action -> Load ReaScript -> this file -> Run.
+--        (Run on a test project first. Reaper undo reverts the whole bake.)
+--
+-- Safety (spec §7, D18/D19/D24/D32):
+--   * gate: transport must be stopped
+--   * force Cartesian (Coordinate System param 0 = 0) before writing X/Y/Z
+--   * pre-validate track GUID + dearVR FX + X/Y/Z param names
+--   * single undo step (Undo_BeginBlock/EndBlock), always closed on error
+--   * check every InsertEnvelopePoint return value
+
+-- ---------- paths + json ----------
+local function script_dir()
+  local src = debug.getinfo(1, "S").source
+  local path = src:match("^@(.*)$") or src
+  return path:gsub("[^/\\]+$", "")
+end
+local json = dofile(script_dir() .. "json.lua")
+
+local function temp_dir()
+  local ok, t = pcall(os.getenv, "TEMP")
+  if ok and t and t ~= "" then return t end
+  local ok2, t2 = pcall(os.getenv, "TMP")
+  if ok2 and t2 and t2 ~= "" then return t2 end
+  return reaper.GetResourcePath()
+end
+
+local CMD_PATH = temp_dir() .. "/dearvr-monitor/command.json"
+
+-- ---------- discovery ----------
+local function find_track_by_guid(stripped_guid)
+  local n = reaper.CountTracks(0)
+  for i = 0, n - 1 do
+    local tr = reaper.GetTrack(0, i)
+    local g = reaper.GetTrackGUID(tr)
+    if g and g:gsub("[{}]", "") == stripped_guid then return tr end
+  end
+  return nil
+end
+
+local function find_dearvr_fx(tr)
+  local nfx = reaper.TrackFX_GetCount(tr)
+  for fx = 0, nfx - 1 do
+    local _, name = reaper.TrackFX_GetFXName(tr, fx, "")
+    if name and name:lower():find("dearvr") then return fx end
+  end
+  return nil
+end
+
+-- ---------- command ----------
+local function read_command()
+  local f = io.open(CMD_PATH, "r")
+  if not f then return nil end
+  local body = f:read("*a")
+  f:close()
+  if not body or body == "" then return nil end
+  local ok, cmd = pcall(json.parse, body)
+  if not ok then
+    reaper.ShowConsoleMsg("dearVR writeback: command file is not valid JSON\n")
+    return nil
+  end
+  return cmd
+end
+
+-- ---------- bake ----------
+local function apply_bake(cmd)
+  local payload = cmd.payload or {}
+  local objects = payload.objects or {}
+  local n = 0
+  for _ in pairs(objects) do n = n + 1 end
+  if n == 0 then
+    reaper.ShowConsoleMsg("dearVR writeback: bake command has no objects\n")
+    return false
+  end
+
+  -- Gate: transport stopped
+  if reaper.GetPlayState() ~= 0 then
+    reaper.ShowConsoleMsg("dearVR writeback: aborting — transport must be stopped\n")
+    return false
+  end
+
+  -- Pre-validate every object (track, FX, param names), force Cartesian.
+  local plan = {}
+  for id, points in pairs(objects) do
+    local tr = find_track_by_guid(id)
+    if not tr then
+      reaper.ShowConsoleMsg("dearVR writeback: track not found for " .. id .. "\n")
+      return false
+    end
+    local fx = find_dearvr_fx(tr)
+    if not fx then
+      reaper.ShowConsoleMsg("dearVR writeback: dearVR FX not found on " .. id .. "\n")
+      return false
+    end
+    local _, nx = reaper.TrackFX_GetParamName(tr, fx, 4, "")
+    local _, ny = reaper.TrackFX_GetParamName(tr, fx, 5, "")
+    local _, nz = reaper.TrackFX_GetParamName(tr, fx, 6, "")
+    if nx ~= "X" or ny ~= "Y" or nz ~= "Z" then
+      reaper.ShowConsoleMsg("dearVR writeback: unexpected param names on " .. id ..
+        " (" .. tostring(nx) .. "," .. tostring(ny) .. "," .. tostring(nz) .. ")\n")
+      return false
+    end
+    -- force Cartesian (D32)
+    reaper.TrackFX_SetParamNormalized(tr, fx, 0, 0)
+
+    local envX = reaper.GetFXEnvelope(tr, fx, 4, true)
+    local envY = reaper.GetFXEnvelope(tr, fx, 5, true)
+    local envZ = reaper.GetFXEnvelope(tr, fx, 6, true)
+    if not envX or not envY or not envZ then
+      reaper.ShowConsoleMsg("dearVR writeback: could not get envelopes for " .. id .. "\n")
+      return false
+    end
+    plan[#plan + 1] = { id = id, envX = envX, envY = envY, envZ = envZ, points = points }
+  end
+
+  -- Apply (single undo step; always closed even on error).
+  reaper.Undo_BeginBlock()
+  reaper.PreventUIRefresh(1)
+
+  local ok = xpcall(function()
+    for _, p in ipairs(plan) do
+      for _, pt in ipairs(p.points) do
+        local t = tonumber(pt.t)
+        local x, y, z = tonumber(pt.x), tonumber(pt.y), tonumber(pt.z)
+        if t and x and y and z then -- nil/JSON-null guard
+          local r1 = reaper.InsertEnvelopePoint(p.envX, t, x, 1, 0, false, true)
+          local r2 = reaper.InsertEnvelopePoint(p.envY, t, y, 1, 0, false, true)
+          local r3 = reaper.InsertEnvelopePoint(p.envZ, t, z, 1, 0, false, true)
+          if not r1 or not r2 or not r3 then
+            error("InsertEnvelopePoint failed for " .. p.id .. " at t=" .. tostring(t))
+          end
+        end
+      end
+      reaper.Envelope_SortPoints(p.envX)
+      reaper.Envelope_SortPoints(p.envY)
+      reaper.Envelope_SortPoints(p.envZ)
+    end
+  end, function(err)
+    reaper.ShowConsoleMsg("dearVR writeback: " .. tostring(err) .. "\n")
+  end)
+
+  reaper.PreventUIRefresh(-1)
+  reaper.Undo_EndBlock("dearVR bake", -1)
+
+  if ok then
+    reaper.ShowConsoleMsg("dearVR writeback: baked " .. #plan .. " object(s)\n")
+  else
+    reaper.ShowConsoleMsg("dearVR writeback: bake FAILED — undo to revert\n")
+  end
+  return ok
+end
+
+-- ---------- main ----------
+local cmd = read_command()
+if not cmd then
+  reaper.ShowConsoleMsg("dearVR writeback: no command at " .. CMD_PATH .. "\n")
+  return
+end
+
+if cmd.type == "bake" then
+  apply_bake(cmd)
+elseif cmd.type == "set-param" then
+  reaper.ShowConsoleMsg("dearVR writeback: set-param not implemented yet (coming in #18/#19)\n")
+elseif cmd.type == "re-import" then
+  reaper.ShowConsoleMsg("dearVR writeback: re-import not implemented yet (coming in #21)\n")
+else
+  reaper.ShowConsoleMsg("dearVR writeback: unknown command " .. tostring(cmd.type) .. "\n")
+end
