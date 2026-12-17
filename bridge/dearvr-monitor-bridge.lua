@@ -1,17 +1,18 @@
 -- dearVR Object Monitor — Reaper bridge (Issue #4)
 -- Discovers dearVR PRO 2 instances, polls X/Y/Z (params 4/5/6), and writes a JSON state file
--- that the relay watches. No external Lua modules required (uses only Reaper's built-in `io`).
+-- that the relay watches. Uses only Reaper's built-in `io` (no LuaSocket).
 --
 -- Load:  Actions -> Show action list -> New action -> Load ReaScript -> this file -> Run.
 -- Stop:  Actions -> Show action list -> "ReaScript: Close all running ReaScripts"
 --         (the relay flags the bridge offline ~3 s later).
 --
--- The exact file path is printed to the Reaper console on start; pass the same path to the
--- relay with --file if it does not match the relay's default.
+-- Performance: reads + writes run on Reaper's UI thread, so the file is written only when the
+-- scene actually changes (plus a low-rate heartbeat so the relay knows the bridge is alive).
 
 local X_PARAM, Y_PARAM, Z_PARAM, MODE_PARAM = 4, 5, 6, 0
-local TICK_SEC = 0.05           -- 20 Hz
-local RESCAN_SEC = 2.0          -- re-discover instances every 2 s
+local TICK_SEC = 0.1             -- ~10 Hz read/poll rate (tunable)
+local RESCAN_SEC = 2.0           -- re-discover instances every 2 s
+local HEARTBEAT_SEC = 0.5        -- min write interval when nothing changed
 
 ------------------------------------------------------------------ output path
 local function temp_dir()
@@ -26,6 +27,8 @@ local FILE_DIR = temp_dir() .. "/dearvr-monitor"
 local FILE_PATH = FILE_DIR .. "/state.json"
 local TMP_PATH = FILE_DIR .. "/state.json.tmp"
 
+reaper.RecursiveCreateDirectory(FILE_DIR, 0)   -- once, not per tick
+
 ------------------------------------------------------------------ JSON helpers
 local function json_escape(s)
   return s:gsub('[%c\\"]', function(c)
@@ -39,11 +42,11 @@ local function json_escape(s)
 end
 
 local function fmt(n)
-  return string.format("%.6f", n or 0)
+  return string.format("%.4f", n or 0)
 end
 
 ------------------------------------------------------------------ discovery
-local instances = {}               -- { track, fx, id, label }
+local instances = {}               -- { track, fx, id, label, json }
 
 local function discover()
   local found = {}
@@ -57,7 +60,7 @@ local function discover()
         local _, label = reaper.GetTrackName(tr, "")
         if label == "" then label = "[Track " .. (i + 1) .. "]" end
         local guid = reaper.GetTrackGUID(tr)
-        local id = guid:gsub("[{}]", "")   -- strip braces (also keeps JSON/OSC clean)
+        local id = guid:gsub("[{}]", "")
         found[#found + 1] = { track = tr, fx = fx, id = id, label = label }
       end
     end
@@ -70,40 +73,26 @@ local function discover()
       seen[inst.label] = (seen[inst.label] or 0) + 1
       inst.label = inst.label .. " #" .. seen[inst.label]
     end
+    -- precompute the static JSON prefix (label/id change only on rescan)
+    inst.json = '{"id":"' .. inst.id .. '","label":"' .. json_escape(inst.label) .. '","mode":'
   end
   return found
 end
 
------------------------------------------------------------------- write state
-local function write_state(objects, transport)
-  reaper.RecursiveCreateDirectory(FILE_DIR, 0)
-
-  local parts = { '{"version":"0.1.0","transport":' .. transport .. ',"objects":[' }
-  for i, o in ipairs(objects) do
-    if i > 1 then parts[#parts + 1] = "," end
-    parts[#parts + 1] = '{"id":"' .. o.id ..
-      '","label":"' .. json_escape(o.label) ..
-      '","mode":' .. (o.mode or 0) ..
-      ',"x":' .. fmt(o.x) .. ',"y":' .. fmt(o.y) .. ',"z":' .. fmt(o.z) ..
-      ',"seq":' .. o.seq .. ',"alive":' .. o.alive .. '}'
-  end
-  parts[#parts + 1] = ']}'
-
+------------------------------------------------------------------ write (atomic)
+local function write_body(body)
   local f = io.open(TMP_PATH, "w")
-  if f then
-    f:write(table.concat(parts))
-    f:close()
-    pcall(os.remove, FILE_PATH)
-    os.rename(TMP_PATH, FILE_PATH)
-  end
+  if not f then return end
+  f:write(body)
+  f:close()
+  pcall(os.remove, FILE_PATH)
+  os.rename(TMP_PATH, FILE_PATH)
 end
 
 ------------------------------------------------------------------ main loop
-local seq = 0
-local last_rescan, last_tick = -9, -9
-local last_transport = -1
+local last_rescan, last_tick, last_write = -9, -9, -9
+local last_body = nil
 
-reaper.RecursiveCreateDirectory(FILE_DIR, 0)
 reaper.ShowConsoleMsg("dearVR monitor: bridge running -> " .. FILE_PATH .. "\n")
 
 local function tick()
@@ -120,7 +109,8 @@ local function tick()
     local ps = reaper.GetPlayState()
     local transport = (ps == 1 or ps == 5) and 1 or 0
 
-    local objs = {}
+    local parts = { '{"version":"0.1.0","transport":' .. transport .. ',"objects":[' }
+    local first = true
     for _, inst in ipairs(instances) do
       local valid = reaper.ValidatePtr2(0, inst.track, "MediaTrack*")
       local alive = valid and 1 or 0
@@ -131,11 +121,20 @@ local function tick()
         z = reaper.TrackFX_GetParamNormalized(inst.track, inst.fx, Z_PARAM) or 0.5
         mode = reaper.TrackFX_GetParamNormalized(inst.track, inst.fx, MODE_PARAM) or 0
       end
-      seq = seq + 1
-      objs[#objs + 1] = { id = inst.id, label = inst.label, mode = mode, x = x, y = y, z = z, seq = seq, alive = alive }
+      if not first then parts[#parts + 1] = "," end
+      first = false
+      parts[#parts + 1] = inst.json .. mode .. ',"x":' .. fmt(x) .. ',"y":' .. fmt(y) ..
+        ',"z":' .. fmt(z) .. ',"alive":' .. alive .. '}'
     end
+    parts[#parts + 1] = ']}'
+    local body = table.concat(parts)
 
-    write_state(objs, transport)
+    -- Write on change, or at least every HEARTBEAT_SEC so the relay knows we're alive.
+    if body ~= last_body or (now - last_write) >= HEARTBEAT_SEC then
+      last_body = body
+      last_write = now
+      write_body(body)
+    end
   end
 
   reaper.defer(tick)
