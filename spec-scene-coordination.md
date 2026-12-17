@@ -286,6 +286,7 @@ shows the time and unwinds trails on discontinuity.
 | D36 | View toggle             | World / Listener toggle; Listener view shows DearVR coords for bake verification                | Both views are useful: intuition (world) vs. verification (listener)         | Interview | 2026-12-17 |
 | D37 | Playhead tracking       | Bridge sends the playhead position (seconds); relay exposes + broadcasts it                     | Trails must follow the playhead, not wall-clock                                | Interview | 2026-12-17 |
 | D38 | Trail unwind            | Viewer clears motion trails on playhead discontinuity (rewind or forward jump > 1 s)             | Rewind/scrub should unwind trails to the new time                              | Interview | 2026-12-17 |
+| D39 | Trail fade              | Trails age in wall-clock time: per-vertex opacity 0.8 (head) → 0 (7 s), additive glow on last 2 s  | "Unwind + evolution over time" reads best with a time-fading trail             | Interview | 2026-12-17 |
 
 ---
 

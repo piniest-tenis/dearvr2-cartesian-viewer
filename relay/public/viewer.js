@@ -5,7 +5,10 @@ import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer
 // Config
 // ---------------------------------------------------------------------------
 const RANGE = 6;          // world units from center (0.5 normalized) to edge
-const TRAIL_LEN = 140;    // trail history length
+const TRAIL_LEN = 512;    // trail buffer capacity (points)
+const TRAIL_MAX_AGE = 7;  // seconds — trail fully fades to 0 by this age
+const TRAIL_GLOW_AGE = 2; // seconds — glowing head of the trail
+const TRAIL_HEAD_OPACITY = 0.8; // opacity at the trail head (origin)
 const MARKER_R = 0.06;    // base ball radius (scaled by Stereo Width)
 const BALL_OPACITY = 0.6; // semi-opaque: see overlapping balls
 const STALE_OPACITY = 0.35;
@@ -138,35 +141,73 @@ document.querySelectorAll('#presets button').forEach((btn) => {
 // ---------------------------------------------------------------------------
 // Trails
 // ---------------------------------------------------------------------------
+function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
 function makeTrail(color) {
   const positions = new Float32Array(TRAIL_LEN * 3);
   const colors = new Float32Array(TRAIL_LEN * 3);
+  const alphas = new Float32Array(TRAIL_LEN);
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.setAttribute('alpha', new THREE.BufferAttribute(alphas, 1));
   geometry.setDrawRange(0, 0);
-  const material = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.7 });
+  const material = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      attribute vec3 color;
+      attribute float alpha;
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        vColor = color;
+        vAlpha = alpha;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vColor;
+      varying float vAlpha;
+      void main() {
+        gl_FragColor = vec4(vColor * vAlpha, vAlpha);
+      }
+    `
+  });
   const line = new THREE.Line(geometry, material);
   line.frustumCulled = false;
-  return { line, geometry, positions, colors, color };
+  return { line, geometry, positions, colors, alphas, color };
 }
 
-function pushTrail(obj) {
+function pushTrail(obj, now) {
+  const t0 = now !== undefined ? now : performance.now();
   const n = obj.history.length;
-  const { positions, colors, geometry, color } = obj.trail;
+  const { positions, colors, alphas, geometry, color } = obj.trail;
   geometry.setDrawRange(0, n);
   for (let i = 0; i < n; i++) {
-    const p = obj.history[i];
-    positions[i * 3] = p.x;
-    positions[i * 3 + 1] = p.y;
-    positions[i * 3 + 2] = p.z;
-    const t = n === 1 ? 1 : i / (n - 1);
-    colors[i * 3] = color.r * t;
-    colors[i * 3 + 1] = color.g * t;
-    colors[i * 3 + 2] = color.b * t;
+    const h = obj.history[i];
+    positions[i * 3] = h.p.x;
+    positions[i * 3 + 1] = h.p.y;
+    positions[i * 3 + 2] = h.p.z;
+    const age = t0 - h.t; // seconds since this point was recorded
+    alphas[i] = TRAIL_HEAD_OPACITY * clamp01(1 - age / TRAIL_MAX_AGE);
+    // Glowing head: push the most recent points toward white (additive = glow).
+    let r = color.r, g = color.g, b = color.b;
+    if (age < TRAIL_GLOW_AGE) {
+      const glow = 1 - age / TRAIL_GLOW_AGE; // 1 at head -> 0 at glow edge
+      const mix = glow * 0.75;
+      r += (1 - r) * mix;
+      g += (1 - g) * mix;
+      b += (1 - b) * mix;
+    }
+    colors[i * 3] = r;
+    colors[i * 3 + 1] = g;
+    colors[i * 3 + 2] = b;
   }
   geometry.attributes.position.needsUpdate = true;
   geometry.attributes.color.needsUpdate = true;
+  geometry.attributes.alpha.needsUpdate = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -230,7 +271,7 @@ function addObject(id, data) {
   const trail = makeTrail(color);
   const obj = {
     id, mesh, label, labelEl, nameEl, coordsEl, trail, color,
-    history: [world.clone()],
+    history: [{ p: world.clone(), t: performance.now() }],
     stale: false,
     hidden: !!data.hidden,
     width: Number.isFinite(data.width) ? data.width : DEFAULT_WIDTH
@@ -263,7 +304,7 @@ function updateObject(id, x, y, z, stale, width) {
   }
   placeLabel(obj);
 
-  obj.history.push(world);
+  obj.history.push({ p: world, t: performance.now() });
   if (obj.history.length > TRAIL_LEN) obj.history.shift();
   pushTrail(obj);
   setStale(obj, !!stale);
@@ -628,10 +669,11 @@ function formatTime(sec) {
 }
 
 function clearTrails() {
+  const now = performance.now();
   for (const obj of objects.values()) {
     obj.history.length = 0;
-    obj.history.push(obj.mesh.position.clone());
-    pushTrail(obj);
+    obj.history.push({ p: obj.mesh.position.clone(), t: now });
+    pushTrail(obj, now);
   }
 }
 
@@ -756,6 +798,12 @@ connect();
 
 function animate() {
   requestAnimationFrame(animate);
+  const now = performance.now();
+  // Recompute trail fade (opacity decays with real-time age, even when frozen).
+  for (const obj of objects.values()) {
+    while (obj.history.length > 1 && (now - obj.history[0].t) > TRAIL_MAX_AGE) obj.history.shift();
+    pushTrail(obj, now);
+  }
   renderer.render(scene, camera);
   labelRenderer.render(scene, camera);
 }
