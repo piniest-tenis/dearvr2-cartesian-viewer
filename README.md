@@ -45,6 +45,11 @@ npm start                  # or double-click launch-native.bat
 It starts the relay for you if it isn't already running. Closing the window also stops the relay
 it started.
 
+> ⚠️ Electron is pinned to **v33** (compatible with Node 22). Do **not** run
+> `npm audit fix --force` — it jumps Electron to a major version that needs a newer Node and has a
+> broken installer. The "vulnerabilities" npm reports are in Electron's download tooling, not the
+> shipped window, and aren't remotely exploitable for a local tool.
+
 ## Viewer controls
 
 - **Drag** (left) = horizontal yaw · **middle-drag** = full orbit around the listener · **wheel** = zoom
