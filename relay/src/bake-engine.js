@@ -217,4 +217,22 @@ function previewFromPositions(objects, listenerConfig) {
   return { anchorPos, listenerPos, objects: result };
 }
 
-module.exports = { bake, bakeObject, deriveTargetPath, listenerFrame, toListener, decimate, samplePath, previewFromPositions, TOLERANCE };
+// ---------------------------------------------------------------------------
+// Teleport detection: a step larger than `threshold` (normalized units) between
+// consecutive keyframes is a discontinuity (the listener teleports, producing a
+// step in every object at once). Returns { index, distance } or null.
+// ---------------------------------------------------------------------------
+function detectTeleport(path, threshold) {
+  const tol = threshold || 0.25;
+  if (!path || path.length < 2) return null;
+  for (let i = 1; i < path.length; i++) {
+    const dx = path[i].x - path[i - 1].x;
+    const dy = path[i].y - path[i - 1].y;
+    const dz = path[i].z - path[i - 1].z;
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (d > tol) return { index: i, distance: d };
+  }
+  return null;
+}
+
+module.exports = { bake, bakeObject, deriveTargetPath, listenerFrame, toListener, decimate, samplePath, previewFromPositions, detectTeleport, TOLERANCE };

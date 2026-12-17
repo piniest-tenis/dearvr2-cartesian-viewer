@@ -109,6 +109,24 @@ function syncSceneModelFromState() {
   }
 }
 
+// Detect drift: the scene model's captured world path differs from the current
+// position (the user hand-edited automation since the last capture).
+function detectDrift() {
+  const drift = [];
+  for (const [id, o] of state.objects) {
+    const world = sceneModel.getObjectWorld(id);
+    if (world && world.length) {
+      const w = world[0];
+      const dx = w.x - o.x, dy = w.y - o.y, dz = w.z - o.z;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d > 0.001) {
+        drift.push({ id, label: o.label, from: { x: w.x, y: w.y, z: w.z }, to: { x: o.x, y: o.y, z: o.z }, distance: d });
+      }
+    }
+  }
+  return drift;
+}
+
 // Coalesced, latest-per-object updates per client.
 function queueUpdate(id) {
   const o = state.objects.get(id);
@@ -164,6 +182,11 @@ wss.on('connection', (ws) => {
       sceneModel.save();
       broadcastPreview();
     } else if (msg.type === 'apply') {
+      const drift = detectDrift();
+      if (drift.length) {
+        log(`apply: drift detected on ${drift.length} object(s)`);
+        broadcast({ type: 'drift', objects: drift });
+      }
       syncSceneModelFromState();
       const result = bake(sceneModel);
       const objects = {};
@@ -173,6 +196,12 @@ wss.on('connection', (ws) => {
       const cmd = commandChannel.send('bake', { objects });
       log(`apply: ${Object.keys(objects).length} object(s) -> command #${cmd.commandId}`);
       broadcast({ type: 'bake-status', commandId: cmd.commandId, objectCount: Object.keys(objects).length });
+    } else if (msg.type === 're-import') {
+      for (const [id, o] of state.objects) {
+        sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
+      }
+      sceneModel.save();
+      broadcast({ type: 're-imported', objectCount: state.objects.size });
     }
   });
 
