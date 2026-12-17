@@ -28,6 +28,7 @@ function write() {
     x: round(0.5 + 0.35 * Math.sin(t * (0.6 + 0.2 * i) + i)),
     y: round(0.5 + 0.25 * Math.sin(t * 0.4 + i * 2)),
     z: round(0.5 + 0.35 * Math.cos(t * (0.5 + 0.15 * i) + i)),
+    width: round(0.15 + 0.4 * (0.5 + 0.5 * Math.sin(t * 0.3 + i))),
     seq: seq++,
     alive: 1
   }));

@@ -10,6 +10,7 @@
 -- scene actually changes (plus a low-rate heartbeat so the relay knows the bridge is alive).
 
 local X_PARAM, Y_PARAM, Z_PARAM, MODE_PARAM = 4, 5, 6, 0
+local WIDTH_PARAM = 31           -- Stereo Width
 local TICK_SEC = 0.1             -- ~10 Hz read/poll rate (tunable)
 local RESCAN_SEC = 2.0           -- re-discover instances every 2 s
 local HEARTBEAT_SEC = 0.5        -- min write interval when nothing changed
@@ -111,17 +112,18 @@ local function tick()
     for _, inst in ipairs(instances) do
       local valid = reaper.ValidatePtr2(0, inst.track, "MediaTrack*")
       local alive = valid and 1 or 0
-      local x, y, z, mode = 0.5, 0.5, 0.5, 0
+      local x, y, z, mode, w = 0.5, 0.5, 0.5, 0, 0.13
       if valid then
         x = reaper.TrackFX_GetParamNormalized(inst.track, inst.fx, X_PARAM) or 0.5
         y = reaper.TrackFX_GetParamNormalized(inst.track, inst.fx, Y_PARAM) or 0.5
         z = reaper.TrackFX_GetParamNormalized(inst.track, inst.fx, Z_PARAM) or 0.5
         mode = reaper.TrackFX_GetParamNormalized(inst.track, inst.fx, MODE_PARAM) or 0
+        w = reaper.TrackFX_GetParamNormalized(inst.track, inst.fx, WIDTH_PARAM) or 0.13
       end
       if not first then parts[#parts + 1] = "," end
       first = false
       parts[#parts + 1] = inst.json .. mode .. ',"x":' .. fmt(x) .. ',"y":' .. fmt(y) ..
-        ',"z":' .. fmt(z) .. ',"alive":' .. alive .. '}'
+        ',"z":' .. fmt(z) .. ',"width":' .. fmt(w) .. ',"alive":' .. alive .. '}'
     end
     parts[#parts + 1] = ']}'
     local body = table.concat(parts)

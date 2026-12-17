@@ -117,6 +117,9 @@ html, body {
 .name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pos { color: var(--dim); font-size: 10px; text-align: right; }
 .legend-stale { opacity: 0.5; }
+#legend-list input.toggle { flex: 0 0 auto; accent-color: var(--accent); cursor: pointer; }
+.legend-hidden { opacity: 0.4; }
+.legend-hidden .name { text-decoration: line-through; }
 
 /* --- object labels --- */
 .object-label {
@@ -127,6 +130,22 @@ html, body {
   pointer-events: none;
 }
 .stale-label { opacity: 0.45; }
+
+/* --- controls hint --- */
+#hint {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 11px;
+  color: var(--dim);
+  z-index: 10;
+  background: var(--panel);
+  padding: 4px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
 
 /* --- overlays --- */
 .overlay {

@@ -330,6 +330,9 @@ materially reduce the first two risks.
 | D38 | Units (corrected)            | Normalized 0–1, not meters; X/Y/Z at fixed indices 4/5/6                                       | Verified via FX dump — plugin exposes only normalized params (corrects D25)                             | Interview | 2026-12-16 |
 | D39 | Polar risk resolved          | Both coordinate systems always exposed & synced; bridge reads X/Y/Z unconditionally            | Dump shows polar (1/2/3) and Cartesian (4/5/6) both present — no conversion needed (resolves D28)        | Interview | 2026-12-16 |
 | D40 | Bridge transport            | Reaper bridge writes a JSON state file (relay watches it); OSC retained as alternative         | LuaSocket not bundled with Reaper; Mavriq's ReaPack package did not expose require("socket")              | Interview | 2026-12-16 |
+| D41 | Hide/show objects           | Legend checkbox toggles a per-object `hidden` override (persisted via saveConfig)              | User can't disable tracks in Reaper, so FX persist; needs to focus a subset in the view                  | Interview | 2026-12-16 |
+| D42 | Ball size = Stereo Width    | Marker radius scales with dearVR's Stereo Width param (index 31)                                | Visualizes a sound's "bigness" spatially                                                               | Interview | 2026-12-16 |
+| D43 | Orbit camera                | Middle-mouse drag = full orbit (yaw+pitch) around origin; left-drag stays yaw/zoom              | User wants to reposition the camera relative to the listener                                            | Interview | 2026-12-16 |
 
 ---
 

@@ -29,6 +29,7 @@ class State {
         color: ov.color || autoColor(this.objects.size),
         hidden: !!ov.hidden,
         mode: 0, // Coordinate System flag
+        width: 0, // Stereo Width (0..1)
         x: 0.5, y: 0.5, z: 0.5,
         seq: -1,
         alive: true,
@@ -49,8 +50,8 @@ class State {
     return o.label;
   }
 
-  // Returns true when the position changed and should be broadcast.
-  update(id, x, y, z, seq, alive) {
+  // Returns true when the position (or width) changed and should be broadcast.
+  update(id, x, y, z, seq, alive, width) {
     const o = this.ensureObject(id);
 
     if (seq !== undefined && seq !== null && seq < o.seq) return false; // out-of-order drop
@@ -71,10 +72,16 @@ class State {
       return false;
     }
 
+    let changed = o.x !== nx || o.y !== ny || o.z !== nz;
     o.x = nx; o.y = ny; o.z = nz;
     o.alive = true;
     o.stale = false;
-    return true;
+
+    if (width !== undefined && width !== null) {
+      const nw = sanitize(width, 0, 1);
+      if (nw !== null && nw !== o.width) { o.width = nw; changed = true; }
+    }
+    return changed;
   }
 
   applyOverride(id, patch) {
@@ -89,7 +96,7 @@ class State {
     for (const [id, o] of this.objects) {
       objects[id] = {
         label: o.label, color: o.color, hidden: o.hidden, mode: o.mode,
-        x: o.x, y: o.y, z: o.z, stale: o.stale
+        x: o.x, y: o.y, z: o.z, width: o.width, stale: o.stale
       };
     }
     return { objects, bridge: { ...this.bridge } };

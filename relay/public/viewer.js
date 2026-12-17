@@ -8,11 +8,14 @@ const RANGE = 6;          // world units from center (0.5 normalized) to edge
 const TRAIL_LEN = 140;    // trail history length
 const MARKER_R = 0.18;
 const STALE_COLOR = 0x5a6672;
+const WIDTH_SCALE_MIN = 0.55; // ball size multiplier at Stereo Width = 0
+const WIDTH_SCALE_MAX = 2.0;  // ball size multiplier at Stereo Width = 1
+const DEFAULT_WIDTH = 0.13;
 
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-const objects = new Map(); // id -> { id, mesh, labelEl, trail, color, history, stale, hidden }
+const objects = new Map(); // id -> { id, mesh, label, labelEl, trail, color, history, stale, hidden, width }
 
 // ---------------------------------------------------------------------------
 // Renderer / scene / camera
@@ -40,7 +43,6 @@ const dirLight = new THREE.DirectionalLight(0xffffff, 1.4);
 dirLight.position.set(6, 12, 6);
 scene.add(dirLight);
 
-// Grid (horizontal XZ plane) + axes + listener marker at origin
 scene.add(new THREE.GridHelper(RANGE * 2.4, 24, 0x335577, 0x1c2631));
 scene.add(new THREE.AxesHelper(1.4));
 
@@ -70,7 +72,7 @@ listenerLabel.position.set(0, 0.45, 0);
 listener.add(listenerLabel);
 
 // ---------------------------------------------------------------------------
-// Coordinate mapping: normalized 0..1 (center 0.5) -> world (Y-up, X right, Z front)
+// Coordinate mapping
 // ---------------------------------------------------------------------------
 function toWorld(x, y, z) {
   return new THREE.Vector3((x - 0.5) * RANGE, (y - 0.5) * RANGE, (z - 0.5) * RANGE);
@@ -81,8 +83,12 @@ function normDistance(x, y, z) {
   return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+function scaleFromWidth(w) {
+  return WIDTH_SCALE_MIN + (WIDTH_SCALE_MAX - WIDTH_SCALE_MIN) * (Number.isFinite(w) ? w : DEFAULT_WIDTH);
+}
+
 // ---------------------------------------------------------------------------
-// Custom orbit: yaw (drag) + zoom (wheel); presets may set any pitch
+// Custom orbit: yaw (left drag) + full orbit (middle drag) + zoom (wheel)
 // ---------------------------------------------------------------------------
 const TARGET = new THREE.Vector3(0, 0, 0);
 const orbit = { theta: Math.PI / 4, phi: Math.PI / 3.2, radius: 18 };
@@ -113,7 +119,7 @@ document.querySelectorAll('#presets button').forEach((btn) => {
 });
 
 // ---------------------------------------------------------------------------
-// Trails (fading line: object color -> black)
+// Trails
 // ---------------------------------------------------------------------------
 function makeTrail(color) {
   const positions = new Float32Array(TRAIL_LEN * 3);
@@ -137,7 +143,7 @@ function pushTrail(obj) {
     positions[i * 3] = p.x;
     positions[i * 3 + 1] = p.y;
     positions[i * 3 + 2] = p.z;
-    const t = n === 1 ? 1 : i / (n - 1); // 0 = oldest, 1 = newest
+    const t = n === 1 ? 1 : i / (n - 1);
     colors[i * 3] = color.r * t;
     colors[i * 3 + 1] = color.g * t;
     colors[i * 3 + 2] = color.b * t;
@@ -159,6 +165,29 @@ function setStale(obj, stale) {
   obj.labelEl.classList.toggle('stale-label', stale);
 }
 
+function placeLabel(obj) {
+  obj.label.position.set(
+    obj.mesh.position.x,
+    obj.mesh.position.y + MARKER_R * scaleFromWidth(obj.width) + 0.3,
+    obj.mesh.position.z
+  );
+}
+
+function applyWidth(obj) {
+  obj.mesh.scale.setScalar(scaleFromWidth(obj.width));
+  placeLabel(obj);
+}
+
+function applyHidden(obj) {
+  obj.mesh.visible = !obj.hidden;
+  obj.trail.line.visible = !obj.hidden;
+  const it = legendItems.get(obj.id);
+  if (it) {
+    it.toggle.checked = !obj.hidden;
+    it.li.classList.toggle('legend-hidden', obj.hidden);
+  }
+}
+
 function addObject(id, data) {
   const color = new THREE.Color(data.color || '#ffffff');
   const world = toWorld(data.x, data.y, data.z);
@@ -172,28 +201,43 @@ function addObject(id, data) {
 
   const labelEl = makeLabel(data.label || id);
   const label = new CSS2DObject(labelEl);
-  label.position.set(0, MARKER_R + 0.25, 0);
-  mesh.add(label);
 
   const trail = makeTrail(color);
-  const obj = { id, mesh, label, labelEl, trail, color, history: [world.clone()], stale: false, hidden: !!data.hidden };
-  mesh.visible = !obj.hidden;
+  const obj = {
+    id, mesh, label, labelEl, trail, color,
+    history: [world.clone()],
+    stale: false,
+    hidden: !!data.hidden,
+    width: Number.isFinite(data.width) ? data.width : DEFAULT_WIDTH
+  };
 
   scene.add(mesh);
   scene.add(trail.line);
+  scene.add(label);
   objects.set(id, obj);
+
+  applyWidth(obj);
+  applyHidden(obj);
   setStale(obj, !!data.stale);
   pushTrail(obj);
   return obj;
 }
 
-function updateObject(id, x, y, z, stale) {
+function updateObject(id, x, y, z, stale, width) {
   const obj = objects.get(id);
   if (!obj) return;
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
 
-  obj.mesh.position.copy(toWorld(x, y, z));
-  obj.history.push(toWorld(x, y, z));
+  const world = toWorld(x, y, z);
+  obj.mesh.position.copy(world);
+
+  if (Number.isFinite(width) && width !== obj.width) {
+    obj.width = width;
+    obj.mesh.scale.setScalar(scaleFromWidth(width));
+  }
+  placeLabel(obj);
+
+  obj.history.push(world);
   if (obj.history.length > TRAIL_LEN) obj.history.shift();
   pushTrail(obj);
   setStale(obj, !!stale);
@@ -205,6 +249,7 @@ function removeObject(id) {
   if (!obj) return;
   scene.remove(obj.mesh);
   scene.remove(obj.trail.line);
+  scene.remove(obj.label);
   obj.mesh.geometry.dispose();
   obj.mesh.material.dispose();
   obj.trail.geometry.dispose();
@@ -214,25 +259,38 @@ function removeObject(id) {
 }
 
 // ---------------------------------------------------------------------------
-// Legend
+// Legend (with per-object show/hide toggle)
 // ---------------------------------------------------------------------------
 const legendList = document.getElementById('legend-list');
-const legendItems = new Map(); // id -> { li, swatch, name, pos }
+const legendItems = new Map(); // id -> { li, toggle, swatch, name, pos }
 
 function addLegendItem(id, data) {
   const li = document.createElement('li');
+
+  const toggle = document.createElement('input');
+  toggle.type = 'checkbox';
+  toggle.className = 'toggle';
+  toggle.checked = !data.hidden;
+  toggle.title = 'show / hide';
+  toggle.addEventListener('change', () => {
+    sendOverride(id, { hidden: !toggle.checked });
+  });
+
   const swatch = document.createElement('span');
   swatch.className = 'swatch';
   swatch.style.background = data.color || '#fff';
+
   const name = document.createElement('span');
   name.className = 'name';
   name.textContent = data.label || id;
+
   const pos = document.createElement('span');
   pos.className = 'pos';
   pos.textContent = '';
-  li.append(swatch, name, pos);
+
+  li.append(toggle, swatch, name, pos);
   legendList.appendChild(li);
-  legendItems.set(id, { li, swatch, name, pos });
+  legendItems.set(id, { li, toggle, swatch, name, pos });
 }
 
 function updateLegendItem(obj, x, y, z) {
@@ -259,15 +317,9 @@ let hovered = null;
 
 function setHover(obj) {
   if (hovered === obj) return;
-  if (hovered) {
-    hovered.mesh.material.emissive.setHex(0x000000);
-    hovered.mesh.scale.setScalar(1);
-  }
+  if (hovered) hovered.mesh.material.emissive.setHex(0x000000);
   hovered = obj;
-  if (obj) {
-    obj.mesh.material.emissive.setHex(0x335588);
-    obj.mesh.scale.setScalar(1.35);
-  }
+  if (obj) obj.mesh.material.emissive.setHex(0x335588);
 }
 
 function pickHover(clientX, clientY) {
@@ -304,12 +356,20 @@ const transportEl = document.getElementById('transport');
 const reconnectEl = document.getElementById('reconnect');
 let ws = null;
 let retryMs = 250;
-let hadConnection = false;
 
 function setStatus(state, text) {
   statusEl.textContent = text;
   statusEl.classList.toggle('ok', state === 'ok');
   statusEl.classList.toggle('bad', state === 'bad');
+}
+
+function sendWs(msg) {
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+}
+
+function sendOverride(id, patch) {
+  sendWs({ type: 'setOverride', id, ...patch });
+  sendWs({ type: 'saveConfig' });
 }
 
 function connect() {
@@ -359,9 +419,9 @@ function handleSnapshot(m) {
       if (data.color !== undefined) obj.color = new THREE.Color(data.color);
       if (data.label !== undefined && obj.labelEl.textContent !== data.label) obj.labelEl.textContent = data.label;
       obj.hidden = !!data.hidden;
-      obj.mesh.visible = !obj.hidden;
+      applyHidden(obj);
     }
-    updateObject(id, data.x, data.y, data.z, data.stale);
+    updateObject(id, data.x, data.y, data.z, data.stale, data.width);
   }
   for (const id of [...objects.keys()]) {
     if (!ids.has(id)) removeObject(id);
@@ -370,7 +430,7 @@ function handleSnapshot(m) {
 }
 
 function handleUpdate(m) {
-  if (m && m.id) updateObject(m.id, m.x, m.y, m.z, m.stale);
+  if (m && m.id) updateObject(m.id, m.x, m.y, m.z, m.stale, m.width);
 }
 
 function handleObject(m) {
@@ -388,7 +448,7 @@ function handleObject(m) {
   }
   if (m.hidden !== undefined && obj) {
     obj.hidden = !!m.hidden;
-    obj.mesh.visible = !obj.hidden;
+    applyHidden(obj);
   }
 }
 
@@ -406,25 +466,42 @@ function handleBridge(b) {
 }
 
 // ---------------------------------------------------------------------------
-// Input: drag (yaw) + wheel (zoom) + hover
+// Input: left drag = yaw · middle drag = full orbit · wheel = zoom · hover
 // ---------------------------------------------------------------------------
-let dragging = false;
+let dragging = false;   // left button: horizontal yaw
+let orbiting = false;   // middle button: full orbit
 let lastX = 0;
 let lastY = 0;
 
 renderer.domElement.addEventListener('pointerdown', (e) => {
-  dragging = true;
   lastX = e.clientX;
   lastY = e.clientY;
+  if (e.button === 1) {
+    orbiting = true;
+    e.preventDefault();
+  } else if (e.button === 0) {
+    dragging = true;
+  }
   renderer.domElement.setPointerCapture(e.pointerId);
 });
 
 renderer.domElement.addEventListener('pointermove', (e) => {
+  if (orbiting) {
+    const dx = e.clientX - lastX;
+    const dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    orbit.theta -= dx * 0.005;
+    orbit.phi -= dy * 0.005;
+    orbit.phi = Math.max(0.05, Math.min(Math.PI - 0.05, orbit.phi));
+    updateCamera();
+    return;
+  }
   if (dragging) {
     const dx = e.clientX - lastX;
     lastX = e.clientX;
     lastY = e.clientY;
-    orbit.phi = Math.PI / 2; // snap-back to horizontal on manual drag
+    orbit.phi = Math.PI / 2; // yaw only
     orbit.theta -= dx * 0.005;
     updateCamera();
     return;
@@ -436,12 +513,17 @@ renderer.domElement.addEventListener('pointermove', (e) => {
 
 renderer.domElement.addEventListener('pointerup', (e) => {
   dragging = false;
+  orbiting = false;
   renderer.domElement.releasePointerCapture(e.pointerId);
 });
 
 renderer.domElement.addEventListener('pointerleave', () => {
-  if (!dragging) { setHover(null); updateReadout(null); }
+  if (!dragging && !orbiting) { setHover(null); updateReadout(null); }
 });
+
+// Suppress middle-click autoscroll.
+renderer.domElement.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+window.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
 
 renderer.domElement.addEventListener('wheel', (e) => {
   e.preventDefault();

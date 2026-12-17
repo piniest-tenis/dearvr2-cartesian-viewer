@@ -81,7 +81,7 @@ function queueUpdate(id) {
   if (!o) return;
   for (const ws of clients) {
     if (ws.readyState !== 1) continue;
-    ws.__pending.set(id, { type: 'update', id, x: o.x, y: o.y, z: o.z, seq: o.seq, stale: o.stale });
+    ws.__pending.set(id, { type: 'update', id, x: o.x, y: o.y, z: o.z, width: o.width, seq: o.seq, stale: o.stale });
   }
 }
 

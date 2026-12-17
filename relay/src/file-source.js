@@ -48,7 +48,7 @@ class FileSource {
       if (o.label !== undefined) this.state.setSourceLabel(o.id, String(o.label));
       const obj = this.state.objects.get(o.id);
       if (obj && o.mode !== undefined) obj.mode = sanitizeInt(o.mode, 0);
-      const ok = this.state.update(o.id, o.x, o.y, o.z, o.seq, o.alive === undefined ? 1 : sanitizeInt(o.alive, 1));
+      const ok = this.state.update(o.id, o.x, o.y, o.z, o.seq, o.alive === undefined ? 1 : sanitizeInt(o.alive, 1), o.width);
       if (ok) changed.push(o.id);
     }
 

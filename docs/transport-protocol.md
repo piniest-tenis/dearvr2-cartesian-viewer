@@ -21,8 +21,9 @@ Reaper bridge (Lua) ──JSON state file──► Relay (Node) ──WebSocket�
 
 ## 2. File transport (Reaper bridge)
 
-The bridge writes `<os tmp>/dearvr-monitor/state.json` **atomically** (write `state.json.tmp`,
-then rename) at ~20 Hz. The relay polls it every ~33 ms and reads on mtime change.
+The bridge writes `<os tmp>/dearvr-monitor/state.json` **directly** (no rename — the relay skips
+a brief partial read and retries) at ~10–20 Hz. The relay polls it every ~33 ms, reads on mtime
+change.
 
 ```json
 {
@@ -30,13 +31,14 @@ then rename) at ~20 Hz. The relay polls it every ~33 ms and reads on mtime chang
   "transport": 1,
   "objects": [
     { "id": "<trackGUID>", "label": "Syd", "mode": 0,
-      "x": 0.505, "y": 0.5, "z": 0.56, "seq": 42, "alive": 1 }
+      "x": 0.505, "y": 0.5, "z": 0.56, "width": 0.13, "alive": 1 }
   ]
 }
 ```
 
 - `id` = track GUID (braces stripped). `label` = track name (disambiguated). `mode` = Coordinate
-  System flag. `x/y/z` normalized 0–1. `seq` monotonic. `alive` 0/1.
+  System flag. `x/y/z` normalized 0–1. `width` = Stereo Width 0–1 (drives ball size). `alive` 0/1.
+  (No `seq` — the file is an atomic snapshot.)
 - The relay treats a fresh file write as the bridge heartbeat; an object absent from the file is
   marked stale.
 - Paths may differ between the bridge (Reaper) and relay (Node) `os.tmpdir()` on some setups —
@@ -76,7 +78,7 @@ JSON. Field names camelCase.
   "type": "snapshot",
   "objects": {
     "<stableId>": { "label": "Syd", "color": "#ff00aa", "hidden": false, "mode": 0,
-                    "x": 0.505, "y": 0.5, "z": 0.56, "stale": false }
+                    "x": 0.505, "y": 0.5, "z": 0.56, "width": 0.13, "stale": false }
   },
   "bridge": { "online": true, "lastMessageAgeMs": 12, "transport": 1 }
 }
@@ -85,7 +87,7 @@ JSON. Field names camelCase.
 ### Streamed updates
 
 ```json
-{ "type": "update", "id": "<stableId>", "x": 0.505, "y": 0.5, "z": 0.56, "seq": 42, "stale": false }
+{ "type": "update", "id": "<stableId>", "x": 0.505, "y": 0.5, "z": 0.56, "width": 0.13, "stale": false }
 { "type": "object", "id": "<stableId>", "label": "Syd", "color": "#ff00aa", "hidden": false }
 { "type": "bridge", "online": true, "transport": 1 }
 ```
