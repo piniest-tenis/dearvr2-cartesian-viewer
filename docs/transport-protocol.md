@@ -101,7 +101,23 @@ JSON. Field names camelCase.
 { "type": "saveConfig" }
 ```
 
-## 6. Ordering, staleness & sanitization
+## 6. Reverse command channel (relay → bridge)
+
+The relay writes a single JSON command file (`<tmp>/dearvr-monitor/command.json`) **atomically**
+(tmp + rename); the bridge polls it and processes only commands whose `commandId` is greater than
+the last one it handled (replay/out-of-order protection, D21).
+
+```json
+{ "commandId": 7, "type": "bake", "payload": { "objects": { "<stableId>": [[x,y,z], ...] } }, "ts": 1734451200000 }
+{ "commandId": 8, "type": "set-param", "payload": { "trackMode": 1, "anchor": 3, "offsetX": 0.5 } }
+{ "commandId": 9, "type": "re-import", "payload": {} }
+```
+
+- `bake` — apply per-object point lists to the X/Y/Z envelopes (bridge write-back).
+- `set-param` — write values into the Coordinator VST's parameters.
+- `re-import` — re-read current Reaper automation into the scene model.
+
+## 7. Ordering, staleness & sanitization
 
 - Relay keeps the highest `seq` per object; drops older (unordered transport protection).
 - Object marked `stale` after 1.5 s without a report; greyed at last position.
@@ -109,13 +125,13 @@ JSON. Field names camelCase.
 - Relay **rejects** non-finite (NaN/±Inf) and clamps out-of-range values before forwarding; the
   viewer additionally guards with `Number.isFinite`.
 
-## 7. Backpressure
+## 8. Backpressure
 
 The relay keeps a **bounded, drop-oldest** queue per WebSocket client and **coalesces** position
 updates to latest-per-object per flush (~30 Hz), so a lagging browser cannot grow memory or lag
 playback.
 
-## 8. Versioning
+## 9. Versioning
 
 The bridge reports `version` (file `"version"` field or `/bridge/version`). The relay logs and
 forwards it; future schema changes bump it and the relay can warn on mismatch.
