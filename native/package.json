@@ -1,0 +1,13 @@
+{
+  "name": "dearvr-object-monitor-native",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Always-on-top native window wrapping the three.js viewer.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^33.0.0"
+  }
+}

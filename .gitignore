@@ -1,4 +1,5 @@
 relay/node_modules/
+native/node_modules/
 relay/config.json
 *.log
 _t*

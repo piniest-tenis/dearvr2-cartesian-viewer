@@ -557,7 +557,7 @@ window.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefaul
 renderer.domElement.addEventListener('wheel', (e) => {
   e.preventDefault();
   orbit.radius *= e.deltaY > 0 ? 1.08 : 0.92;
-  orbit.radius = Math.max(3, Math.min(60, orbit.radius));
+  orbit.radius = Math.max(1.2, Math.min(60, orbit.radius));
   updateCamera();
 }, { passive: false });
 

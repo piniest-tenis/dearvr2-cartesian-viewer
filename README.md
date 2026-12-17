@@ -32,6 +32,19 @@ Reaper (dearVR × N tracks)
 
 Stop the bridge: **Actions → ReaScript: Close all running ReaScripts**.
 
+### Native always-on-top window (optional)
+
+Run the viewer in its own always-on-top desktop window (immune to browser background-tab
+throttling — handy when the viewer sits behind Reaper):
+
+```bash
+cd native && npm install   # once (downloads Electron)
+npm start                  # or double-click launch-native.bat
+```
+
+It starts the relay for you if it isn't already running. Closing the window also stops the relay
+it started.
+
 ## Viewer controls
 
 - **Drag** (left) = horizontal yaw · **middle-drag** = full orbit around the listener · **wheel** = zoom
