@@ -113,10 +113,11 @@ Positions are namespaced per object:
 
 ### Coordinate convention & units
 
-- **Transport units are pinned to meters.** Each bridge normalizes plugin output to meters
-  (converting if a given format exposes normalized 0–1 instead).
-- **Convention:** X right, Y up, Z forward, **right-handed** (three.js native). The bridge converts
-  the plugin's native frame to this convention.
+- **Transport units are normalized 0–1**, matching the plugin's VST3 parameter values directly
+  (verified — see `docs/dearvr-param-surface.md`). The bridge sends what it reads; the viewer maps
+  0–1 to display space (center = 0.5).
+- **Convention:** X right, Y up, Z forward, **right-handed** (three.js native); a per-project axis
+  override corrects any handedness/up-axis mismatch.
 - A **per-project axis-mapping override** is available so a mismatch can be corrected without code
   changes.
 
@@ -200,15 +201,12 @@ axis-mapping override. Stored next to the project; portable alongside the Reaper
 
 ## 9. dearVR Parameter Surface & Polar Fallback
 
-The transport schema assumes Cartesian XYZ. Because the exact parameter names, units, and range
-are vendor-controlled and not yet verified:
+**Verified** (see `docs/dearvr-param-surface.md`): dearVR PRO 2 (VST3) exposes **39 parameters**
+with **X/Y/Z at fixed indices 4/5/6**, normalized 0–1, and both polar (indices 1/2/3) and
+Cartesian (4/5/6) always present and kept in sync.
 
-- **Verify-first gate:** the first implementation task is a spike that inspects a real dearVR PRO 2
-  instance's exposed parameter names/indices/units/range and its coordinate handedness. This
-  verification **precedes** committing to the transport schema.
-- **Fallback if the plugin exposes polar (azimuth/elevation/distance) instead of XYZ:** the bridge
-  performs polar→Cartesian conversion locally so the relay and viewer stay XYZ-only. This does not
-  change the viewer contract.
+- **No polar fallback is needed** — the bridge always reads X/Y/Z directly, regardless of the
+  plugin's active `Coordinate System` mode. This resolves the earlier "Cartesian-only" risk (D28).
 - **Vendor-update resilience:** a parameter **name-alias table** keyed by plugin version, version
   detection at bridge startup, and a positional/index fallback with a user-visible warning.
 
@@ -322,6 +320,8 @@ materially reduce the first two risks.
 | D35 | Override precedence          | Override-wins, keyed by GUID, persist on explicit save                                         | Avoids stale-override misapplication and read-modify-write races                                       | Red Team  | 2026-12-16 |
 | D36 | npm supply chain             | `package-lock.json`, exact pinning, minimal deps                                               | Reduce supply-chain exposure in a persistent local process                                             | Red Team  | 2026-12-16 |
 | D37 | Transport state              | Bridge sends play/stop/scrub state                                                             | Distinguish paused transport from stationary objects                                                    | Red Team  | 2026-12-16 |
+| D38 | Units (corrected)            | Normalized 0–1, not meters; X/Y/Z at fixed indices 4/5/6                                       | Verified via FX dump — plugin exposes only normalized params (corrects D25)                             | Interview | 2026-12-16 |
+| D39 | Polar risk resolved          | Both coordinate systems always exposed & synced; bridge reads X/Y/Z unconditionally            | Dump shows polar (1/2/3) and Cartesian (4/5/6) both present — no conversion needed (resolves D28)        | Interview | 2026-12-16 |
 
 ---
 
