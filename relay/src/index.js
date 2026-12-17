@@ -12,6 +12,7 @@ const { State } = require('./state');
 const { Config } = require('./config');
 const { SceneModel } = require('./scene-model');
 const { CommandChannel } = require('./command-channel');
+const { previewFromPositions } = require('./bake-engine');
 const { sanitizeInt } = require('./util');
 
 // --- CLI args ---
@@ -38,6 +39,14 @@ const config = new Config(CONFIG_PATH);
 const state = new State(config);
 const sceneModel = new SceneModel(SCENE_PATH);
 const commandChannel = new CommandChannel(COMMAND_PATH);
+
+// Listener tracking config (in-memory mirror of the scene model's listener).
+const listenerConfig = {
+  mode: sceneModel.data.listener.mode || 'none',
+  anchor: sceneModel.data.listener.anchor || null,
+  offset: { ...(sceneModel.data.listener.offset || { x: 0.5, y: 0.5, z: 0.5 }) },
+  groupMembers: (sceneModel.data.listener.groupMembers || []).slice()
+};
 
 // --- Static file server (path-confined) ---
 const MIME = {
@@ -81,6 +90,14 @@ function broadcast(obj) {
   for (const ws of clients) send(ws, obj);
 }
 
+// Compute the static dry-run preview from current positions + listener config.
+function broadcastPreview() {
+  const positions = {};
+  for (const [id, o] of state.objects) positions[id] = { x: o.x, y: o.y, z: o.z };
+  const preview = previewFromPositions(positions, listenerConfig);
+  broadcast({ type: 'preview', listener: listenerConfig, ...preview });
+}
+
 // Coalesced, latest-per-object updates per client.
 function queueUpdate(id) {
   const o = state.objects.get(id);
@@ -102,7 +119,7 @@ setInterval(() => {
 wss.on('connection', (ws) => {
   ws.__pending = new Map();
   clients.add(ws);
-  send(ws, { type: 'snapshot', ...state.snapshot() });
+  send(ws, { type: 'snapshot', listener: listenerConfig, ...state.snapshot() });
   log(`viewer connected (${clients.size} client(s))`);
 
   ws.on('message', (raw) => {
@@ -119,6 +136,22 @@ wss.on('connection', (ws) => {
       broadcast({ type: 'object', id: msg.id, ...patch });
     } else if (msg.type === 'saveConfig') {
       config.save();
+    } else if (msg.type === 'setListener') {
+      if (msg.mode !== undefined) { listenerConfig.mode = msg.mode; sceneModel.setListenerMode(msg.mode); }
+      if (msg.anchor !== undefined) { listenerConfig.anchor = msg.anchor; sceneModel.setListenerAnchor(msg.anchor); }
+      if (msg.offset !== undefined && typeof msg.offset === 'object') {
+        const x = Number.isFinite(msg.offset.x) ? msg.offset.x : 0.5;
+        const y = Number.isFinite(msg.offset.y) ? msg.offset.y : 0.5;
+        const z = Number.isFinite(msg.offset.z) ? msg.offset.z : 0.5;
+        listenerConfig.offset = { x, y, z };
+        sceneModel.setListenerOffset(x, y, z);
+      }
+      if (Array.isArray(msg.groupMembers)) {
+        listenerConfig.groupMembers = msg.groupMembers.slice();
+        sceneModel.setListenerGroup(msg.groupMembers);
+      }
+      sceneModel.save();
+      broadcastPreview();
     }
   });
 
@@ -197,6 +230,9 @@ setInterval(() => {
     broadcast({ type: 'bridge', online: false });
   }
 }, STALE_MS);
+
+// Periodic preview refresh so the dry-run follows live motion.
+setInterval(broadcastPreview, 500);
 
 server.listen(HTTP_PORT, HOST, () => log(`http+ws on http://${HOST}:${HTTP_PORT}`));
 log(`osc on udp://${HOST}:${OSC_PORT}`);

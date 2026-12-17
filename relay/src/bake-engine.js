@@ -174,4 +174,42 @@ function bakeObject(id, obj, targetPath, off, listener, tol) {
   return { id, mode, isAnchor, points: decimate(raw, tol) };
 }
 
-module.exports = { bake, bakeObject, deriveTargetPath, listenerFrame, toListener, decimate, samplePath, TOLERANCE };
+// ---------------------------------------------------------------------------
+// Static preview: transform the CURRENT object positions by a listener config,
+// without time-varying motion. Used by the viewer's dry-run preview (#18).
+//   objects        : { id: { x, y, z } }  (current positions, normalized 0-1)
+//   listenerConfig : { mode, anchor, offset: {x,y,z}, groupMembers }
+// Returns { anchorPos, listenerPos, objects: {id: {x,y,z}} }
+// ---------------------------------------------------------------------------
+function previewFromPositions(objects, listenerConfig) {
+  const l = listenerConfig || { mode: 'none', anchor: null, offset: { x: 0.5, y: 0.5, z: 0.5 }, groupMembers: [] };
+  const off = [l.offset.x - 0.5, l.offset.y - 0.5, l.offset.z - 0.5];
+
+  let anchorPos = null;
+  if (l.mode === 'single' && l.anchor && objects[l.anchor]) {
+    anchorPos = [objects[l.anchor].x, objects[l.anchor].y, objects[l.anchor].z];
+  } else if (l.mode === 'group' && (l.groupMembers || []).length) {
+    const members = (l.groupMembers || []).filter((id) => objects[id]);
+    if (members.length) {
+      let sx = 0, sy = 0, sz = 0;
+      members.forEach((id) => { sx += objects[id].x; sy += objects[id].y; sz += objects[id].z; });
+      anchorPos = [sx / members.length, sy / members.length, sz / members.length];
+    }
+  }
+
+  const listenerPos = anchorPos ? add(anchorPos, off) : null;
+  const frame = (anchorPos && listenerPos) ? listenerFrame(listenerPos, anchorPos) : null;
+
+  const result = {};
+  for (const [id, o] of Object.entries(objects)) {
+    if (!frame) {
+      result[id] = { x: o.x, y: o.y, z: o.z }; // no tracking: identity
+    } else {
+      const d = toListener(frame, listenerPos, [o.x, o.y, o.z]);
+      result[id] = { x: d[0], y: d[1], z: d[2] };
+    }
+  }
+  return { anchorPos, listenerPos, objects: result };
+}
+
+module.exports = { bake, bakeObject, deriveTargetPath, listenerFrame, toListener, decimate, samplePath, previewFromPositions, TOLERANCE };

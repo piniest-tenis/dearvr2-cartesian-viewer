@@ -121,6 +121,30 @@ html, body {
 .legend-hidden { opacity: 0.4; }
 .legend-hidden .name { text-decoration: line-through; }
 
+/* --- listener panel --- */
+#listener {
+  position: absolute;
+  bottom: 16px;
+  left: 12px;
+  width: 240px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  z-index: 10;
+  backdrop-filter: blur(4px);
+}
+#listener h2 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); }
+#listener .modes { display: flex; gap: 4px; margin-bottom: 8px; }
+#listener .modes button {
+  flex: 1; background: var(--panel); color: var(--text); border: 1px solid var(--border);
+  border-radius: 4px; padding: 4px 0; font: inherit; font-size: 11px; cursor: pointer;
+}
+#listener .modes button.active { border-color: var(--accent); color: var(--accent); }
+#listener .row { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--dim); margin-bottom: 5px; }
+#listener .row select, #listener .row input { flex: 1; background: #1a2230; color: var(--text); border: 1px solid var(--border); border-radius: 4px; font: inherit; }
+#listener .row input[type="range"] { accent-color: var(--accent); }
+
 /* --- object labels --- */
 .object-label {
   color: #fff;

@@ -287,6 +287,90 @@ function removeObject(id) {
 }
 
 // ---------------------------------------------------------------------------
+// Listener tracking (preview) + ghost markers
+// ---------------------------------------------------------------------------
+let listenerConfig = { mode: 'none', anchor: null, offset: { x: 0.5, y: 0.5, z: 0.5 }, groupMembers: [] };
+const ghosts = new Map(); // id -> ghost mesh (preview position)
+
+function makeGhost() {
+  const ghost = new THREE.Mesh(
+    new THREE.SphereGeometry(MARKER_R * 1.4, 12, 8),
+    new THREE.MeshBasicMaterial({ color: 0x4da3ff, wireframe: true, transparent: true, opacity: 0.65 })
+  );
+  scene.add(ghost);
+  return ghost;
+}
+
+function removeGhost(id) {
+  const g = ghosts.get(id);
+  if (g) { scene.remove(g); g.geometry.dispose(); g.material.dispose(); ghosts.delete(id); }
+}
+
+function updateGhosts(preview) {
+  const active = preview.listener && preview.listener.mode && preview.listener.mode !== 'none';
+  for (const id of [...ghosts.keys()]) {
+    if (!active || !preview.objects || !(id in preview.objects)) removeGhost(id);
+  }
+  if (!active) return;
+  for (const [id, pos] of Object.entries(preview.objects || {})) {
+    const obj = objects.get(id);
+    let g = ghosts.get(id);
+    if (!g) { g = makeGhost(); ghosts.set(id, g); }
+    g.position.copy(toWorld(pos.x, pos.y, pos.z));
+    g.visible = !(obj && obj.hidden);
+  }
+}
+
+// controls
+const listenerModeButtons = document.querySelectorAll('#listener .modes button');
+const anchorSelect = document.getElementById('anchor-select');
+const offsetX = document.getElementById('offset-x');
+const offsetY = document.getElementById('offset-y');
+const offsetZ = document.getElementById('offset-z');
+
+function sendListener(patch) {
+  Object.assign(listenerConfig, patch);
+  sendWs({ type: 'setListener', ...patch });
+}
+
+listenerModeButtons.forEach((btn) => btn.addEventListener('click', () => {
+  listenerModeButtons.forEach((b) => b.classList.remove('active'));
+  btn.classList.add('active');
+  sendListener({ mode: btn.dataset.mode });
+}));
+
+anchorSelect.addEventListener('change', () => sendListener({ anchor: anchorSelect.value || null }));
+
+function onOffsetChange() {
+  sendListener({ offset: { x: parseFloat(offsetX.value), y: parseFloat(offsetY.value), z: parseFloat(offsetZ.value) } });
+}
+offsetX.addEventListener('input', onOffsetChange);
+offsetY.addEventListener('input', onOffsetChange);
+offsetZ.addEventListener('input', onOffsetChange);
+
+function populateAnchorSelect(anchorId) {
+  const cur = anchorSelect.value;
+  anchorSelect.innerHTML = '<option value="">(none)</option>';
+  for (const [id, o] of objects) {
+    const opt = document.createElement('option');
+    opt.value = id;
+    opt.textContent = o.labelEl.textContent;
+    anchorSelect.appendChild(opt);
+  }
+  anchorSelect.value = (anchorId && objects.has(anchorId)) ? anchorId : (cur || '');
+}
+
+function syncListenerControls() {
+  listenerModeButtons.forEach((b) => b.classList.toggle('active', b.dataset.mode === listenerConfig.mode));
+  if (listenerConfig.anchor) anchorSelect.value = listenerConfig.anchor;
+  if (listenerConfig.offset) {
+    offsetX.value = listenerConfig.offset.x;
+    offsetY.value = listenerConfig.offset.y;
+    offsetZ.value = listenerConfig.offset.z;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Legend (with per-object show/hide toggle)
 // ---------------------------------------------------------------------------
 const legendList = document.getElementById('legend-list');
@@ -419,6 +503,7 @@ function connect() {
     else if (m.type === 'update') handleUpdate(m);
     else if (m.type === 'object') handleObject(m);
     else if (m.type === 'bridge') handleBridge(m);
+    else if (m.type === 'preview') handlePreview(m);
   };
 
   ws.onclose = () => {
@@ -455,6 +540,11 @@ function handleSnapshot(m) {
   }
   for (const id of [...objects.keys()]) {
     if (!ids.has(id)) removeObject(id);
+  }
+  if (m.listener) {
+    listenerConfig = m.listener;
+    syncListenerControls();
+    populateAnchorSelect(m.listener.anchor);
   }
   handleBridge(m.bridge);
 }
@@ -493,6 +583,11 @@ function handleBridge(b) {
     transportEl.textContent = b.transport === 1 ? 'playing' : 'stopped';
     transportEl.classList.remove('hidden');
   }
+}
+
+function handlePreview(m) {
+  if (m.listener) listenerConfig = m.listener;
+  updateGhosts(m);
 }
 
 // ---------------------------------------------------------------------------
