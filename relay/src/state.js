@@ -1,0 +1,84 @@
+'use strict';
+
+const log = require('./logger');
+const { sanitize, autoColor } = require('./util');
+
+function shortId(id) {
+  return id.length > 12 ? id.slice(0, 12) : id;
+}
+
+// Authoritative in-memory state: object positions, staleness, and bridge health.
+class State {
+  constructor(config) {
+    this.config = config;
+    this.objects = new Map(); // stableId -> object
+    this.bridge = { online: false, lastSeen: 0, transport: 0, version: null, objectCount: 0 };
+  }
+
+  ensureObject(id) {
+    if (!this.objects.has(id)) {
+      const o = {
+        id,
+        label: shortId(id),
+        color: autoColor(this.objects.size),
+        hidden: false,
+        mode: 0, // Coordinate System flag
+        x: 0.5, y: 0.5, z: 0.5,
+        seq: -1,
+        alive: true,
+        stale: false,
+        lastSeen: Date.now()
+      };
+      const ov = this.config.getOverride(id);
+      if (ov) Object.assign(o, ov);
+      this.objects.set(id, o);
+      log(`new object ${id} -> "${o.label}"`);
+    }
+    return this.objects.get(id);
+  }
+
+  // Returns true when the position changed and should be broadcast.
+  update(id, x, y, z, seq, alive) {
+    const o = this.ensureObject(id);
+
+    if (seq !== undefined && seq !== null && seq < o.seq) return false; // out-of-order drop
+    if (seq !== undefined && seq !== null) o.seq = seq;
+
+    o.lastSeen = Date.now();
+
+    if (!alive) {
+      o.alive = false;
+      return false; // staleness loop flips `stale`
+    }
+
+    const nx = sanitize(x, 0, 1);
+    const ny = sanitize(y, 0, 1);
+    const nz = sanitize(z, 0, 1);
+    if (nx === null || ny === null || nz === null) {
+      log(`reject non-finite/out-of-range for ${id} (x=${x}, y=${y}, z=${z})`);
+      return false;
+    }
+
+    o.x = nx; o.y = ny; o.z = nz;
+    o.alive = true;
+    o.stale = false;
+    return true;
+  }
+
+  applyOverride(id, patch) {
+    Object.assign(this.ensureObject(id), patch);
+  }
+
+  snapshot() {
+    const objects = {};
+    for (const [id, o] of this.objects) {
+      objects[id] = {
+        label: o.label, color: o.color, hidden: o.hidden, mode: o.mode,
+        x: o.x, y: o.y, z: o.z, stale: o.stale
+      };
+    }
+    return { objects, bridge: { ...this.bridge } };
+  }
+}
+
+module.exports = { State };

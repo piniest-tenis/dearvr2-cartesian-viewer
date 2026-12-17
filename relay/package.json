@@ -1,0 +1,15 @@
+{
+  "name": "dearvr-object-monitor-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local relay for the dearVR Object Monitor: OSC/UDP in, WebSocket + static HTTP out.",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "mock": "node tools/mock-sender.js"
+  },
+  "dependencies": {
+    "osc": "^2.4.5",
+    "ws": "^8.18.0"
+  }
+}
