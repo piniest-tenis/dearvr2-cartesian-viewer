@@ -83,6 +83,13 @@ class FileSource {
       this.state.listener = null;
     }
 
+    // Scene config from the SceneCoordinator VST (authoritative in the .rpp).
+    if (data.sceneConfig && typeof data.sceneConfig === 'object') {
+      this.state.sceneConfig = data.sceneConfig;
+    } else {
+      this.state.sceneConfig = null;
+    }
+
     // Objects no longer in the file -> mark stale.
     for (const id of this.state.objects.keys()) {
       if (!seen.has(id)) {

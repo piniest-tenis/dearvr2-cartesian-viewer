@@ -26,8 +26,16 @@ end
 
 local FILE_DIR = temp_dir() .. "/dearvr-monitor"
 local FILE_PATH = FILE_DIR .. "/state.json"
+local CMD_PATH = FILE_DIR .. "/command.json"
 
 reaper.RecursiveCreateDirectory(FILE_DIR, 0)   -- once, not per tick
+
+local function script_dir()
+  local src = debug.getinfo(1, "S").source
+  local path = src:match("^@(.*)$") or src
+  return path:gsub("[^/\\]+$", "")
+end
+local json = dofile(script_dir() .. "json.lua")
 
 ------------------------------------------------------------------ JSON helpers
 local function json_escape(s)
@@ -143,7 +151,64 @@ local function discover()
   return found
 end
 
------------------------------------------------------------------- write (direct; the relay tolerates a brief partial read)
+------------------------------------------------------------------ coordinator (SceneCoordinator VST)
+local coordinator = nil            -- { track, fx }
+local last_command_id = 0
+
+local function find_coordinator()
+  local n = reaper.CountTracks(0)
+  for i = 0, n - 1 do
+    local tr = reaper.GetTrack(0, i)
+    local nfx = reaper.TrackFX_GetCount(tr)
+    for fx = 0, nfx - 1 do
+      local _, name = reaper.TrackFX_GetFXName(tr, fx, "")
+      if name and name:lower():find("scenecoordinator") then
+        return { track = tr, fx = fx }
+      end
+    end
+  end
+  return nil
+end
+
+-- Read the VST's JSON config (state chunk), or nil when absent/unreadable.
+local function read_scene_config(c)
+  if not c or not reaper.ValidatePtr2(0, c.track, "MediaTrack*") then return nil end
+  local ok, chunk = reaper.TrackFX_GetNamedConfigParm(c.track, c.fx, "vst_chunk")
+  if not ok or not chunk then return nil end
+  local s = chunk:match("SceneCoordinatorJSON:(.*)")
+  if not s then return nil end
+  s = s:gsub("[%z%s]*$", "")
+  if not pcall(json.parse, s) then return nil end
+  return s
+end
+
+-- Write the JSON config into the VST's state chunk.
+local function write_scene_config(c, s)
+  if not c or not reaper.ValidatePtr2(0, c.track, "MediaTrack*") then return false end
+  return reaper.TrackFX_SetNamedConfigParm(c.track, c.fx, "vst_chunk", "SceneCoordinatorJSON:" .. s)
+end
+
+-- Poll the relay's command file for set-scene-config (write side).
+local function poll_command()
+  local f = io.open(CMD_PATH, "r")
+  if not f then return end
+  local body = f:read("*a")
+  f:close()
+  if not body or body == "" then return end
+  local ok, cmd = pcall(json.parse, body)
+  if not ok or not cmd or not cmd.commandId then return end
+  if cmd.commandId <= last_command_id then return end
+  last_command_id = cmd.commandId
+  if cmd.type == "set-scene-config" then
+    local payload = cmd.payload or {}
+    local s = payload.json
+    if s and coordinator then
+      write_scene_config(coordinator, s)
+    end
+  end
+end
+
+----------------------------------------------------------------- write (direct; the relay tolerates a brief partial read)
 local function write_body(body)
   local f = io.open(FILE_PATH, "w")
   if not f then return end
@@ -153,7 +218,9 @@ end
 
 ------------------------------------------------------------------ main loop
 local last_rescan, last_tick, last_write = -9, -9, -9
+local last_command_poll = -9
 local last_body = nil
+local scene_config = nil          -- cached JSON (the VST's config, read on rescan)
 
 reaper.ShowConsoleMsg("dearVR monitor: bridge running -> " .. FILE_PATH .. "\n")
 
@@ -166,6 +233,14 @@ local function tick()
     if now - last_rescan >= RESCAN_SEC then
       last_rescan = now
       instances = discover()
+      coordinator = find_coordinator()
+      scene_config = read_scene_config(coordinator)
+    end
+
+    -- Apply any pending relay -> VST writes (config changes from the viewer).
+    if now - last_command_poll >= HEARTBEAT_SEC then
+      last_command_poll = now
+      poll_command()
     end
 
     local ps = reaper.GetPlayState()
@@ -206,6 +281,9 @@ local function tick()
         parts[#parts + 1] = ']'
       end
       parts[#parts + 1] = '}'
+    end
+    if scene_config then
+      parts[#parts + 1] = ',"sceneConfig":' .. scene_config
     end
     parts[#parts + 1] = '}'
     local body = table.concat(parts)

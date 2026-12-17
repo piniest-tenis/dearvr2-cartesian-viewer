@@ -118,7 +118,7 @@ In your project:
    the track **`Listener`** (any name containing "listener", case-insensitive). This track is the
    virtual listener: its dearVR X/Y/Z is `P_listener`, and it is excluded from the object list.
 3. **Add the SceneCoordinator VST** on its own dedicated track (it does nothing to audio; it is a
-   config carrier). Its param set is being updated to match the current model — see the note below.
+   config carrier that persists the scene config in the `.rpp`).
 4. **Run the bridge** — *Actions → Show action list → New action… → Load ReaScript* → pick
    `bridge/dearvr-monitor-bridge.lua` → **Run**. It prints its state-file path to the ReaScript
    console and starts polling ~10 Hz using only Reaper's built-in `io` (no LuaSocket).
@@ -127,11 +127,9 @@ In your project:
 
 Stop the bridge: *Actions → Show action list → ReaScript: Close all running ReaScripts*.
 
-> **VST wiring status:** the SceneCoordinator VST is built, installed, and stores its parameters in
-> the `.rpp`. Wiring the bridge to *read* those parameters (and write back to them) is the next
-> integration step — **today, object status and offsets are driven from the viewer** and persisted to
-> `relay/scene.json`. Treat the VST as the authoritative *store* of the config; the viewer is the
-> live *remote* until that wiring lands.
+> **VST wiring:** the bridge reads the SceneCoordinator VST's config (via `vst_chunk`) and the relay
+> applies it as the authoritative source on startup; viewer edits are written back to the VST so the
+> config lives in the `.rpp`. The bridge must be running for either direction to flow.
 
 ### 6. Verify it works
 
@@ -236,13 +234,9 @@ trails so they reflect the correct positions at the new time.
 
 ### D. Current limitations (honest status)
 
-- **VST ↔ bridge wiring**: the SceneCoordinator VST stores config in the `.rpp` but is not yet
-  read/written by the bridge — object status/offsets are driven from the viewer and stored in
-  `relay/scene.json` (see the note in setup step 5). The VST's param set also needs updating to match
-  the fixed/dynamic/tracked-single model.
-- **World-view object rendering**: the World view moves the listener marker, but objects still render
-  at their live DearVR positions; fully re-rendering fixed/tracked objects at their world positions is
-  a follow-up.
+- **VST apply-once semantics**: the relay applies the VST's config as authoritative *on startup*
+  (cold start), then treats the viewer/scene model as authoritative for the rest of the session. The
+  VST is kept in sync via write-back, but it is not continuously re-read mid-session.
 - **Listener-track write side**: the bridge *reads* the Listener track's automation (the listener
   path) but does not write to it.
 

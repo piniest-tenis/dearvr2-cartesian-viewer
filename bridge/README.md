@@ -43,7 +43,8 @@ bridge offline ~3 s later.
   "listener": {
     "id": "<trackGUID>", "label": "Listener", "x": 0.5, "y": 0.5, "z": 0.5,
     "path": [ { "t": 0, "x": 0.5, "y": 0.5, "z": 0.5 }, { "t": 1, "x": 0.7, "y": 0.5, "z": 0.5 } ]
-  }
+  },
+  "sceneConfig": { "<trackGUID>": { "status": "tracked-single", "offset": { "x": 0.5, "y": 0.5, "z": 0.7 } } }
 }
 ```
 
@@ -53,6 +54,9 @@ bridge offline ~3 s later.
 - `playhead` = `reaper.GetPlayPosition()` seconds (drives the viewer's transport/trail display).
 - `listener` = the "Listener"-named DearVR marker track. `x/y/z` is its current position; `path` is
   its full X/Y/Z automation envelope merged to a time grid (the authored listener path the bake uses).
+- `sceneConfig` = the SceneCoordinator VST's JSON config (read from its `vst_chunk` state). Keyed by
+  track GUID → `{ status, offset }`. Emitted only when a SceneCoordinator VST is present and its
+  state parses as JSON.
 - Written **atomically** (tmp + rename) at ~10–20 Hz; empty/duplicate track names disambiguated.
 - `transport` = 1 (playing) / 0 (stopped).
 

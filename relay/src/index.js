@@ -41,7 +41,9 @@ const sceneModel = new SceneModel(SCENE_PATH);
 const commandChannel = new CommandChannel(COMMAND_PATH);
 
 // The listener path is authored on the Listener track in Reaper (read from the
-// bridge's state file). Per-object status/offsets live in the scene model.
+// bridge's state file). Per-object status/offsets live in the scene model, and
+// are mirrored to the SceneCoordinator VST (authoritative in the .rpp).
+let sceneConfigApplied = false; // cold-start: apply the VST's config once
 
 // --- Static file server (path-confined) ---
 const MIME = {
@@ -147,6 +149,38 @@ function sceneSnapshot() {
   return snap;
 }
 
+// Build the full scene config (per-object status + offset) as a plain object.
+function buildSceneConfig() {
+  const cfg = {};
+  for (const [id] of state.objects) {
+    cfg[id] = { status: sceneModel.getObjectMode(id), offset: sceneModel.getObjectOffset(id) };
+  }
+  return cfg;
+}
+
+// Persist the scene config to the SceneCoordinator VST (via the command channel).
+function syncSceneConfigToVst() {
+  commandChannel.send('set-scene-config', { json: JSON.stringify(buildSceneConfig()) });
+}
+
+// Apply a config read back from the VST (cold-start source of truth). Only for
+// live objects; fixed objects capture their world position on first apply.
+function applySceneConfig(cfg) {
+  for (const [id, c] of Object.entries(cfg || {})) {
+    if (!state.objects.has(id) || !c || typeof c !== 'object') continue;
+    if (['fixed', 'dynamic', 'tracked-single'].includes(c.status)) {
+      sceneModel.setObjectMode(id, c.status);
+    }
+    if (c.offset && typeof c.offset === 'object') {
+      sceneModel.setObjectOffset(id, c.offset);
+    }
+    if (sceneModel.getObjectMode(id) === 'fixed' && sceneModel.getObjectWorld(id).length === 0) {
+      const o = state.objects.get(id);
+      if (o) sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
+    }
+  }
+}
+
 // Coalesced, latest-per-object updates per client.
 function queueUpdate(id) {
   const o = state.objects.get(id);
@@ -199,12 +233,14 @@ wss.on('connection', (ws) => {
         }
       }
       sceneModel.save();
+      syncSceneConfigToVst();
       broadcast({ type: 'object-status', ids, status });
       broadcastPreview();
     } else if (msg.type === 'set-object-offset') {
       if (msg.id && state.objects.has(msg.id) && msg.offset && typeof msg.offset === 'object') {
         sceneModel.setObjectOffset(msg.id, msg.offset);
         sceneModel.save();
+        syncSceneConfigToVst();
         broadcast({ type: 'object-offset', id: msg.id, offset: sceneModel.getObjectOffset(msg.id) });
         broadcastPreview();
       }
@@ -244,6 +280,7 @@ wss.on('connection', (ws) => {
         sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
       }
       sceneModel.save();
+      syncSceneConfigToVst();
       log('scene reset');
       broadcast({ type: 'scene-reset' });
       broadcastPreview();
@@ -307,6 +344,14 @@ setInterval(() => {
   for (const id of r.changed) queueUpdate(id);
   if (r.transportChanged || r.playheadChanged) {
     broadcast({ type: 'bridge', online: state.bridge.online, transport: state.bridge.transport, playhead: state.bridge.playhead });
+  }
+  // Cold-start: apply the VST's scene config once (authoritative on load).
+  if (!sceneConfigApplied && state.sceneConfig && Object.keys(state.sceneConfig).length) {
+    applySceneConfig(state.sceneConfig);
+    sceneConfigApplied = true;
+    sceneModel.save();
+    log(`scene config applied from VST (${Object.keys(state.sceneConfig).length} object(s))`);
+    broadcastPreview();
   }
 }, 33);
 log(`file source watching ${FILE_PATH}`);
