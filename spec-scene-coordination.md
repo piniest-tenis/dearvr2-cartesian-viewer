@@ -123,7 +123,7 @@ path, which then behaves as ordinary authored automation.
 ## 6. Architecture
 
 ```
-Reaper (dearVR × N + Listener track)
+Reaper (dearVR × N + Listener track + Coordinator VST)
    └─ bridge (Lua) ◄──reads state file──┐   (existing monitor path)
         ▲                               │
         │  command file (polled)        ▼
@@ -131,6 +131,16 @@ Reaper (dearVR × N + Listener track)
              • world-space scene model
              • computes bake point lists
 ```
+
+### Coordinator VST (config lives in the project)
+
+A **"Scene Coordinator" VST** (JUCE, built via `audio-plugin-coder`) dropped on a dedicated track
+holds the **tracking essentials** as a small fixed set of scalar params: **tracking on/off, track
+mode (none/single/group), anchor (which object), offset X/Y/Z**. The bridge reads these params
+exactly like it reads dearVR (`TrackFX_GetParamNormalized`), so the tracking config is
+**authoritative in the .rpp** — the viewer is a display/remote of it, not the source of truth.
+Per-object modes remain in the scene model for v1; the path to move them into the .rpp later is
+`SetProjExtState` or a VST state chunk.
 
 - **Reverse command channel:** a second file the relay writes and the bridge polls. Writes are
   **atomic (tmp + rename)** and carry a **monotonic command id** (bridge ignores replayed/out-of-
@@ -216,6 +226,9 @@ authenticated command file (nonce).
 | D26 | Matrix                  | Orthonormal transpose inverse + epsilon clamps; degenerate-facing fallback                    | Numerical stability; look-at degeneracy                                   | Red Team  | 2026-12-17 |
 | D27 | Active span def         | Union of anchor-motion + offset-keyframe spans                                               | Stationary anchor with moving offset                                       | Red Team  | 2026-12-17 |
 | D28 | Polish bundle           | Sparse scene storage, `Undo_OnStateChangeEx`, project fingerprint, linear shapes              | Minor robustness polish                                                   | Red Team  | 2026-12-17 |
+| D29 | Coordinator VST         | JUCE VST holds tracking essentials (on/off, mode, anchor, offset X/Y/Z) as scalar params        | Config lives in the .rpp; can't be orphaned from the session               | Interview | 2026-12-17 |
+| D30 | Config authority        | VST authoritative for tracking config; viewer is a display/remote                                | Project is the record, tool is the renderer                                | Interview | 2026-12-17 |
+| D31 | Modes storage           | Per-object modes stay in the scene model for v1; ProjExtState/VST-chunk later                   | Minimal VST scope; modes are secondary and re-derivable                     | Interview | 2026-12-17 |
 
 ---
 
@@ -224,20 +237,20 @@ authenticated command file (nonce).
 ```
 [1] Spike: Cartesian writes on polar-mode instances; InsertEnvelopePoint/GetFXEnvelope behavior
         │
-        ▼
-[2] Scene model (relay): world-space model, object modes, listener path, fingerprints
-        │
-        ├──────────────┐
-        ▼              ▼
-[3] Bake engine     [4] Reverse command channel (atomic command file + ids)
-   (relay: compute     (relay → bridge polling)
-    exact point lists)
-        │              │
-        └──────┬───────┘
-               ▼
-[5] Bridge write-back (Lua): apply points via GetFXEnvelope/InsertEnvelopePoint,
-    pcall + Undo_EndBlock, chunked yielding, transport-stopped gate, param-name verify
-               │
+        ├──────────────────────────────┐
+        ▼                              ▼
+[2] Scene model (relay)         [1b] Coordinator VST (APC build): tracking-essentials param set + GUI
+   world-space model, object modes,     (on/off, mode, anchor, offset X/Y/Z)
+   listener path, fingerprints
+        │                              │
+        ├──────────────┐               │
+        ▼              ▼               ▼
+[3] Bake engine     [4] Reverse command channel    [5] Bridge write-back (Lua): apply points via
+   (relay: compute     (atomic command file + ids)     GetFXEnvelope/InsertEnvelopePoint, pcall +
+    exact point lists)                                Undo_EndBlock, chunked yielding, transport gate,
+                                                       param-name verify, READ Coordinator VST params
+        │              │                              │
+        └──────┬───────┘──────────────────────────────┘
                ▼
 [6] Preview UI (viewer): tracking controls (anchor, offset, group), dry-run render
                │
