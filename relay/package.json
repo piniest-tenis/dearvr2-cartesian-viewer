@@ -6,7 +6,9 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "mock": "node tools/mock-sender.js"
+    "mock": "node tools/mock-sender.js",
+    "mock-file": "node tools/mock-file-writer.js",
+    "test": "node tools/e2e-test.js"
   },
   "dependencies": {
     "osc": "^2.4.5",

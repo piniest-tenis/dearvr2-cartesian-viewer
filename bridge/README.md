@@ -1,39 +1,55 @@
 # Bridge — Reaper (Lua ReaScript)
 
 Discovers dearVR PRO 2 instances across tracks, polls X/Y/Z (parameters 4/5/6, normalized 0–1),
-and streams OSC to the relay over UDP.
+and writes a JSON state file that the relay watches. **No external Lua modules required** — uses
+only Reaper's built-in `io` (LuaSocket is NOT needed).
 
 ## Run
 
-1. Start the relay first: `cd relay && npm start`.
+1. Start the relay first: `cd relay && npm start` (it watches the state file by default).
 2. In Reaper, open a project with at least one dearVR PRO 2 on a track.
 3. **Actions → Show action list → New action… → Load ReaScript** → pick
    `bridge/dearvr-monitor-bridge.lua` → **Run**.
 4. Open http://127.0.0.1:8001/ to see objects streaming.
 
+The bridge prints its state-file path to the Reaper console on start:
+
+```
+dearVR monitor: bridge running -> C:\Users\<you>\AppData\Local\Temp\dearvr-monitor\state.json
+```
+
+If the relay's watched path differs from what the bridge prints, point the relay at it:
+
+```
+npm start -- --file "C:\...\dearvr-monitor\state.json"
+```
+
 ## Stop
 
 **Actions → Show action list → ReaScript: Close all running ReaScripts.** The relay flags the
-bridge offline ~3 s later (heartbeat timeout).
+bridge offline ~3 s later.
 
-## What it sends
+## State file schema (what the bridge writes)
 
+```json
+{
+  "version": "0.1.0",
+  "transport": 1,
+  "objects": [
+    { "id": "<trackGUID>", "label": "Syd", "mode": 0,
+      "x": 0.505, "y": 0.5, "z": 0.56, "seq": 42, "alive": 1 }
+  ]
+}
 ```
-/obj/<trackGUID>      <x> <y> <z> <seq> <alive>   # 30 Hz, normalized 0-1
-/objmap/<trackGUID>   <trackName> <mode>          # on (re)discovery, every 2 s
-/bridge/heartbeat     <epoch>                     # every 0.5 s
-/bridge/objects       <count>
-/bridge/transport     <0|1>                       # only on change
-/bridge/version       <string>                    # once at startup
-```
 
-- `stableId` = the Reaper **track GUID** with OSC-reserved `{}` braces stripped (stable across
-  track reordering/renaming).
-- `alive=0` is sent when a cached track pointer goes stale; the relay then greys the object.
-- Empty/duplicate track names are disambiguated (`[Track 3]`, `Guitar L #2`).
+- `id` = the Reaper **track GUID** with `{}` braces stripped (stable across reordering/renaming).
+- `x/y/z` normalized 0–1 (params 4/5/6); `mode` = Coordinate System (param 0).
+- `alive=0` when a cached track pointer goes stale → the relay greys the object.
+- Written **atomically** (tmp + rename) at ~20 Hz; empty/duplicate track names disambiguated.
+- `transport` = 1 (playing) / 0 (stopped), only meaningful as a paused-vs-live indicator.
 
-## LuaSocket
+## Why a file instead of UDP/OSC?
 
-Recent Reaper ships LuaSocket, so `require("socket")` normally works. If it fails, the script
-prints an error to the console — install a LuaSocket build matching Reaper's Lua (5.3+) into
-Reaper's UserPlugins/Lua path.
+Reaper does not bundle LuaSocket, and the common ReaPack package didn't expose `require("socket")`
+in testing. The file transport needs zero external Lua modules, is robust, and keeps the same
+relay/viewer pipeline. The relay still accepts OSC/UDP if LuaSocket is available later.

@@ -1,53 +1,45 @@
 -- dearVR Object Monitor — Reaper bridge (Issue #4)
--- Discovers dearVR PRO 2 instances, polls X/Y/Z (params 4/5/6), and streams OSC to the relay.
+-- Discovers dearVR PRO 2 instances, polls X/Y/Z (params 4/5/6), and writes a JSON state file
+-- that the relay watches. No external Lua modules required (uses only Reaper's built-in `io`).
 --
 -- Load:  Actions -> Show action list -> New action -> Load ReaScript -> this file -> Run.
 -- Stop:  Actions -> Show action list -> "ReaScript: Close all running ReaScripts"
---         (the relay flags the bridge offline ~3 s later via heartbeat timeout).
+--         (the relay flags the bridge offline ~3 s later).
 --
--- Requires LuaSocket (bundled with recent Reaper). If `require("socket")` fails, install
--- LuaSocket for Reaper's Lua and re-run.
+-- The exact file path is printed to the Reaper console on start; pass the same path to the
+-- relay with --file if it does not match the relay's default.
 
-local OSC_HOST = "127.0.0.1"
-local OSC_PORT = 8000
 local X_PARAM, Y_PARAM, Z_PARAM, MODE_PARAM = 4, 5, 6, 0
-local TICK_SEC = 0.033          -- ~30 Hz
+local TICK_SEC = 0.05           -- 20 Hz
 local RESCAN_SEC = 2.0          -- re-discover instances every 2 s
-local HEARTBEAT_SEC = 0.5
 
------------------------------------------------------------------- OSC encoding
-local function osc_pad(s)
-  return s .. string.rep("\0", (4 - (#s % 4)) % 4)
+------------------------------------------------------------------ output path
+local function temp_dir()
+  local ok, t = pcall(os.getenv, "TEMP")
+  if ok and t and t ~= "" then return t end
+  local ok2, t2 = pcall(os.getenv, "TMP")
+  if ok2 and t2 and t2 ~= "" then return t2 end
+  return reaper.GetResourcePath()
 end
 
-local function osc_msg(address, args)
-  local tags = ","
-  local data = ""
-  for _, a in ipairs(args) do
-    tags = tags .. a.type
-    if a.type == "f" then
-      data = data .. string.pack(">f", a.value)
-    elseif a.type == "i" then
-      data = data .. string.pack(">i4", a.value)
-    elseif a.type == "s" then
-      data = data .. osc_pad(a.value)
-    end
-  end
-  return osc_pad(address) .. osc_pad(tags) .. data
+local FILE_DIR = temp_dir() .. "/dearvr-monitor"
+local FILE_PATH = FILE_DIR .. "/state.json"
+local TMP_PATH = FILE_DIR .. "/state.json.tmp"
+
+------------------------------------------------------------------ JSON helpers
+local function json_escape(s)
+  return s:gsub('[%c\\"]', function(c)
+    if c == '"' then return '\\"' end
+    if c == '\\' then return '\\\\' end
+    if c == '\n' then return '\\n' end
+    if c == '\r' then return '\\r' end
+    if c == '\t' then return '\\t' end
+    return string.format('\\u%04x', string.byte(c))
+  end)
 end
 
------------------------------------------------------------------- socket
-local ok_socket, socket = pcall(require, "socket")
-if not ok_socket then
-  reaper.ShowConsoleMsg("dearVR monitor: LuaSocket not available for Reaper's Lua.\n")
-  return
-end
-local udp = socket.udp()
-udp:settimeout(0)                  -- non-blocking
-udp:setpeername(OSC_HOST, OSC_PORT)
-
-local function send(packet)
-  udp:send(packet)                 -- fire-and-forget UDP
+local function fmt(n)
+  return string.format("%.6f", n or 0)
 end
 
 ------------------------------------------------------------------ discovery
@@ -65,7 +57,7 @@ local function discover()
         local _, label = reaper.GetTrackName(tr, "")
         if label == "" then label = "[Track " .. (i + 1) .. "]" end
         local guid = reaper.GetTrackGUID(tr)
-        local id = guid:gsub("[{}]", "")   -- strip OSC-reserved braces
+        local id = guid:gsub("[{}]", "")   -- strip braces (also keeps JSON/OSC clean)
         found[#found + 1] = { track = tr, fx = fx, id = id, label = label }
       end
     end
@@ -82,17 +74,37 @@ local function discover()
   return found
 end
 
-local function send_objmap(inst)
-  send(osc_msg("/objmap/" .. inst.id, { { type = "s", value = inst.label }, { type = "i", value = 0 } }))
+------------------------------------------------------------------ write state
+local function write_state(objects, transport)
+  reaper.RecursiveCreateDirectory(FILE_DIR, 0)
+
+  local parts = { '{"version":"0.1.0","transport":' .. transport .. ',"objects":[' }
+  for i, o in ipairs(objects) do
+    if i > 1 then parts[#parts + 1] = "," end
+    parts[#parts + 1] = '{"id":"' .. o.id ..
+      '","label":"' .. json_escape(o.label) ..
+      '","mode":' .. (o.mode or 0) ..
+      ',"x":' .. fmt(o.x) .. ',"y":' .. fmt(o.y) .. ',"z":' .. fmt(o.z) ..
+      ',"seq":' .. o.seq .. ',"alive":' .. o.alive .. '}'
+  end
+  parts[#parts + 1] = ']}'
+
+  local f = io.open(TMP_PATH, "w")
+  if f then
+    f:write(table.concat(parts))
+    f:close()
+    pcall(os.remove, FILE_PATH)
+    os.rename(TMP_PATH, FILE_PATH)
+  end
 end
 
 ------------------------------------------------------------------ main loop
 local seq = 0
-local last_rescan, last_heartbeat, last_tick = -9, -9, -9
+local last_rescan, last_tick = -9, -9
 local last_transport = -1
 
-send(osc_msg("/bridge/version", { { type = "s", value = "0.1.0" } }))
-reaper.ShowConsoleMsg("dearVR monitor: bridge running -> udp://" .. OSC_HOST .. ":" .. OSC_PORT .. "\n")
+reaper.RecursiveCreateDirectory(FILE_DIR, 0)
+reaper.ShowConsoleMsg("dearVR monitor: bridge running -> " .. FILE_PATH .. "\n")
 
 local function tick()
   local now = reaper.time_precise()
@@ -103,40 +115,27 @@ local function tick()
     if now - last_rescan >= RESCAN_SEC then
       last_rescan = now
       instances = discover()
-      for _, inst in ipairs(instances) do send_objmap(inst) end
-    end
-
-    if now - last_heartbeat >= HEARTBEAT_SEC then
-      last_heartbeat = now
-      send(osc_msg("/bridge/heartbeat", { { type = "f", value = now } }))
-      send(osc_msg("/bridge/objects", { { type = "i", value = #instances } }))
     end
 
     local ps = reaper.GetPlayState()
     local transport = (ps == 1 or ps == 5) and 1 or 0
-    if transport ~= last_transport then
-      last_transport = transport
-      send(osc_msg("/bridge/transport", { { type = "i", value = transport } }))
-    end
 
+    local objs = {}
     for _, inst in ipairs(instances) do
       local valid = reaper.ValidatePtr2(0, inst.track, "MediaTrack*")
       local alive = valid and 1 or 0
-      local x, y, z = 0.5, 0.5, 0.5
+      local x, y, z, mode = 0.5, 0.5, 0.5, 0
       if valid then
         x = reaper.TrackFX_GetParamNormalized(inst.track, inst.fx, X_PARAM) or 0.5
         y = reaper.TrackFX_GetParamNormalized(inst.track, inst.fx, Y_PARAM) or 0.5
         z = reaper.TrackFX_GetParamNormalized(inst.track, inst.fx, Z_PARAM) or 0.5
+        mode = reaper.TrackFX_GetParamNormalized(inst.track, inst.fx, MODE_PARAM) or 0
       end
       seq = seq + 1
-      send(osc_msg("/obj/" .. inst.id, {
-        { type = "f", value = x },
-        { type = "f", value = y },
-        { type = "f", value = z },
-        { type = "i", value = seq },
-        { type = "i", value = alive }
-      }))
+      objs[#objs + 1] = { id = inst.id, label = inst.label, mode = mode, x = x, y = y, z = z, seq = seq, alive = alive }
     end
+
+    write_state(objs, transport)
   end
 
   reaper.defer(tick)

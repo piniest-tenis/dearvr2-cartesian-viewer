@@ -1,0 +1,67 @@
+'use strict';
+
+const fs = require('fs');
+const log = require('./logger');
+const { sanitizeInt } = require('./util');
+
+// Reads the JSON state file written by the Reaper bridge (atomic write: tmp + rename).
+// Feeds the same State that the OSC ingest uses, so the viewer is transport-agnostic.
+class FileSource {
+  constructor(filePath, state) {
+    this.filePath = filePath;
+    this.state = state;
+    this.lastMtimeMs = 0;
+  }
+
+  // Returns { changed: [ids], transportChanged: bool } on a fresh read, or null when unchanged.
+  poll() {
+    let st;
+    try { st = fs.statSync(this.filePath); } catch (e) { return null; }
+    if (st.mtimeMs === this.lastMtimeMs) return null;
+    this.lastMtimeMs = st.mtimeMs;
+
+    let data;
+    try { data = JSON.parse(fs.readFileSync(this.filePath, 'utf8')); } catch (e) {
+      log(`file source: skipping partial/invalid JSON (${e.message})`);
+      return null;
+    }
+
+    const b = this.state.bridge;
+    b.lastSeen = Date.now();
+    b.online = true;
+    if (data.version !== undefined) b.version = String(data.version);
+
+    let transportChanged = false;
+    if (data.transport !== undefined) {
+      const t = sanitizeInt(data.transport, 0);
+      if (t !== b.transport) { b.transport = t; transportChanged = true; }
+    }
+
+    const objects = Array.isArray(data.objects) ? data.objects : [];
+    b.objectCount = objects.length;
+
+    const changed = [];
+    const seen = new Set();
+    for (const o of objects) {
+      if (!o || !o.id) continue;
+      seen.add(o.id);
+      if (o.label !== undefined) this.state.setSourceLabel(o.id, String(o.label));
+      const obj = this.state.objects.get(o.id);
+      if (obj && o.mode !== undefined) obj.mode = sanitizeInt(o.mode, 0);
+      const ok = this.state.update(o.id, o.x, o.y, o.z, o.seq, o.alive === undefined ? 1 : sanitizeInt(o.alive, 1));
+      if (ok) changed.push(o.id);
+    }
+
+    // Objects no longer in the file -> mark stale.
+    for (const id of this.state.objects.keys()) {
+      if (!seen.has(id)) {
+        const o = this.state.objects.get(id);
+        if (o.alive) o.alive = false; // staleness loop flips `stale` + broadcasts
+      }
+    }
+
+    return { changed, transportChanged };
+  }
+}
+
+module.exports = { FileSource };

@@ -1,69 +1,69 @@
 # Transport Protocol — dearVR Object Monitor (Issue #2)
 
-Wire contract shared by the Reaper bridge, the Node relay, and the three.js viewer.
-
-## 1. Topology
+Wire contract shared by the bridge, the relay, and the viewer. Two bridge→relay transports are
+supported; the **file transport** is what the Reaper bridge uses (LuaSocket is not bundled with
+Reaper). **OSC/UDP** is the alternative ingest (future Ableton bridge, or if LuaSocket is
+available).
 
 ```
-Reaper bridge (Lua) ──OSC/UDP──► Relay (Node) ──WebSocket──► Viewer (browser)
+Reaper bridge (Lua) ──JSON state file──► Relay (Node) ──WebSocket──► Viewer (browser)
+  (alt) bridge (OSC) ──OSC/UDP──────────►
 ```
 
-- **Bridge → Relay:** OSC 1.0 over UDP, `127.0.0.1`.
-- **Relay → Viewer:** JSON messages over WebSocket, plus a full-state snapshot on connect.
-
-## 2. Ports (localhost only)
+## 1. Ports (localhost only)
 
 | Role | Transport | Port |
 | --- | --- | --- |
+| File source (bridge → relay) | filesystem | n/a (a watched file) |
 | OSC ingest (bridge → relay) | UDP | 8000 |
 | HTTP static (viewer assets) | TCP | 8001 |
 | WebSocket (relay → viewer) | TCP | 8001 (same origin, `/ws`) |
 
-Ports are configurable via relay CLI flags / config; the viewer reads them from the relay.
+## 2. File transport (Reaper bridge)
 
-## 3. Units & coordinate convention
+The bridge writes `<os tmp>/dearvr-monitor/state.json` **atomically** (write `state.json.tmp`,
+then rename) at ~20 Hz. The relay polls it every ~33 ms and reads on mtime change.
 
-- **Position values are normalized 0–1 floats**, matching the plugin's VST3 parameter values
-  directly (see `docs/dearvr-param-surface.md`). The bridge sends what it reads; no scaling.
-- **Origin/center = 0.5** on each axis.
-- **Default convention:** X = left/right (0 left, 1 right), Y = up (0 down, 1 up), Z = front/back
-  (0 back, 1 front), right-handed. The viewer maps normalized → display meters using a per-project
-  scale + axis override, so any handedness/up-axis mismatch is correctable without code changes.
-- The bridge sends the raw plugin value for X/Y/Z **and** the `Coordinate System` mode flag.
-
-## 4. OSC message schema
-
-All numeric payloads are 32-bit floats unless noted.
-
-### Position (per object)
-
-```
-/obj/<stableId>/x   <float 0..1>
-/obj/<stableId>/y   <float 0..1>
-/obj/<stableId>/z   <float 0..1>
-/obj/<stableId>/seq <int>          # monotonic per-object sequence number
-/obj/<stableId>/alive <int 0|1>    # 1 = valid this tick, 0 = not reporting
+```json
+{
+  "version": "0.1.0",
+  "transport": 1,
+  "objects": [
+    { "id": "<trackGUID>", "label": "Syd", "mode": 0,
+      "x": 0.505, "y": 0.5, "z": 0.56, "seq": 42, "alive": 1 }
+  ]
+}
 ```
 
-- `stableId` is the Reaper **track GUID** (stable across track reordering/renaming), NOT the
-  track name. The relay maps `stableId` → display label via the per-project config.
-- A bridge that cannot resolve an object sends `/obj/<stableId>/alive 0` — it **never** sends a
-  synthesized `0.0` for x/y/z to mean "missing".
+- `id` = track GUID (braces stripped). `label` = track name (disambiguated). `mode` = Coordinate
+  System flag. `x/y/z` normalized 0–1. `seq` monotonic. `alive` 0/1.
+- The relay treats a fresh file write as the bridge heartbeat; an object absent from the file is
+  marked stale.
+- Paths may differ between the bridge (Reaper) and relay (Node) `os.tmpdir()` on some setups —
+  pass `--file` to the relay to match what the bridge prints.
 
-### Bridge liveness & transport state
+## 3. OSC transport (alternative)
 
-```
-/bridge/heartbeat   <float epoch-seconds>   # low-rate, e.g. every 500 ms
-/bridge/transport   <int>                   # 0=stopped, 1=playing, 2=scrubbing
-/bridge/objects     <int>                   # number of objects this bridge tracks
-```
-
-### Object map (startup / on change)
+Same data, as OSC 1.0 over UDP:
 
 ```
-/objmap/<stableId>/label  <string>   # display label (defaults to track name)
-/objmap/<stableId>/mode   <int>      # Coordinate System flag (0=Cartesian, 1=polar)
+/obj/<stableId>       <float x> <float y> <float z> <int seq> <int alive>
+/objmap/<stableId>    <string label> <int mode>
+/bridge/heartbeat     <float epoch-seconds>
+/bridge/transport     <int 0|1|2>
+/bridge/version       <string>
+/bridge/objects       <int>
 ```
+
+`stableId` has OSC-reserved `{}` stripped. `alive=0` is sent (never a synthesized `0.0` position)
+when an object stops reporting.
+
+## 4. Units & coordinate convention
+
+- **Position values are normalized 0–1**, matching the plugin's VST3 parameter values directly
+  (see `docs/dearvr-param-surface.md`). Center/origin = 0.5 per axis.
+- **Default convention:** X right, Y up, Z front, right-handed; a per-project axis override
+  corrects any handedness/up-axis mismatch.
 
 ## 5. WebSocket message schema (relay → viewer)
 
@@ -75,38 +75,45 @@ JSON. Field names camelCase.
 {
   "type": "snapshot",
   "objects": {
-    "<stableId>": { "label": "Syd", "color": "#ff00aa", "hidden": false,
+    "<stableId>": { "label": "Syd", "color": "#ff00aa", "hidden": false, "mode": 0,
                     "x": 0.505, "y": 0.5, "z": 0.56, "stale": false }
   },
   "bridge": { "online": true, "lastMessageAgeMs": 12, "transport": 1 }
 }
 ```
 
-### Update (streamed)
+### Streamed updates
 
 ```json
-{ "type": "update", "id": "<stableId>", "x": 0.505, "y": 0.5, "z": 0.56, "seq": 42 }
-{ "type": "alive", "id": "<stableId>", "alive": 0 }
+{ "type": "update", "id": "<stableId>", "x": 0.505, "y": 0.5, "z": 0.56, "seq": 42, "stale": false }
+{ "type": "object", "id": "<stableId>", "label": "Syd", "color": "#ff00aa", "hidden": false }
 { "type": "bridge", "online": true, "transport": 1 }
-{ "type": "overrides", "id": "<stableId>", "label": "Syd", "color": "#ff00aa", "hidden": false }
+```
+
+`update` = position/staleness; `object` = metadata (label/color/hidden) changed.
+
+### Viewer → relay
+
+```json
+{ "type": "setOverride", "id": "<stableId>", "label": "Renamed", "color": "#fff", "hidden": false }
+{ "type": "saveConfig" }
 ```
 
 ## 6. Ordering, staleness & sanitization
 
-- The relay keeps the **highest `seq` seen per object** and drops any message whose `seq` is older
-  (unordered UDP protection).
-- An object is marked `stale` when no message with `alive=1` (or no heartbeat) arrives within a
-  timeout (default 1.5 s); the viewer renders it greyed at last position.
-- The bridge is marked `offline` when `/bridge/heartbeat` stops (default 3 s).
-- The relay **rejects** non-finite floats (NaN/±Inf) and clamps out-of-range values before
-  forwarding; the viewer additionally guards with `Number.isFinite`.
+- Relay keeps the highest `seq` per object; drops older (unordered transport protection).
+- Object marked `stale` after 1.5 s without a report; greyed at last position.
+- Bridge marked `offline` after 3 s without a heartbeat (OSC) or a fresh file write (file).
+- Relay **rejects** non-finite (NaN/±Inf) and clamps out-of-range values before forwarding; the
+  viewer additionally guards with `Number.isFinite`.
 
 ## 7. Backpressure
 
 The relay keeps a **bounded, drop-oldest** queue per WebSocket client and **coalesces** position
-updates to latest-per-object per flush, so a lagging browser cannot grow memory or lag playback.
+updates to latest-per-object per flush (~30 Hz), so a lagging browser cannot grow memory or lag
+playback.
 
 ## 8. Versioning
 
-`/bridge/version <string>` (e.g. `"0.1.0"`) is sent once at startup. The relay logs and forwards
-it; future schema changes bump this and the relay can warn on mismatch.
+The bridge reports `version` (file `"version"` field or `/bridge/version`). The relay logs and
+forwards it; future schema changes bump it and the relay can warn on mismatch.

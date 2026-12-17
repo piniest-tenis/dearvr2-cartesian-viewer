@@ -2,6 +2,7 @@
 
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const osc = require('osc');
 const { WebSocketServer } = require('ws');
@@ -22,6 +23,7 @@ const OSC_PORT = parseInt(arg('--osc-port', '8000'), 10);
 const HTTP_PORT = parseInt(arg('--http-port', '8001'), 10);
 const CONFIG_PATH = arg('--config', path.join(__dirname, '..', 'config.json'));
 const PUBLIC_DIR = path.resolve(arg('--public', path.join(__dirname, '..', 'public')));
+const FILE_PATH = arg('--file', path.join(os.tmpdir(), 'dearvr-monitor', 'state.json'));
 
 const STALE_MS = 1500;          // object considered stale after this without a report
 const BRIDGE_TIMEOUT_MS = 3000; // bridge considered offline after this without a heartbeat
@@ -161,6 +163,17 @@ udp.on('message', (msg) => {
 
 udp.on('error', (err) => log(`OSC error: ${err.message}`));
 udp.open();
+
+// --- File source (Reaper bridge writes a JSON state file; no LuaSocket needed) ---
+const { FileSource } = require('./file-source');
+const fileSource = new FileSource(FILE_PATH, state);
+setInterval(() => {
+  const r = fileSource.poll();
+  if (!r) return;
+  for (const id of r.changed) queueUpdate(id);
+  if (r.transportChanged) broadcast({ type: 'bridge', online: state.bridge.online, transport: state.bridge.transport });
+}, 33);
+log(`file source watching ${FILE_PATH}`);
 
 // --- Staleness / bridge-offline loop ---
 setInterval(() => {

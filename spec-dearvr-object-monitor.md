@@ -59,16 +59,16 @@ Three cooperating processes, with a **per-DAW bridge → local relay → browser
 The viewer is DAW-agnostic; only the bridge is DAW-specific.
 
 ```
-┌─────────────────────────────┐        OSC/UDP          ┌──────────────────────────┐
-│  Reaper (host)              │   (localhost:PORT)      │  Relay (Node.js)         │
-│                             │ ──────────────────────► │  - OSC in                 │
+┌─────────────────────────────┐     JSON state file     ┌──────────────────────────┐
+│  Reaper (host)              │      (temp file)        │  Relay (Node.js)         │
+│                             │ ──────────────────────► │  - file/OSC in            │
 │  dearVR PRO 2  × N tracks   │                          │  - normalize/sanitize     │
 │      │                      │                          │  - staleness tracking     │
 │      ▼                      │                          │  - per-project config     │
 │  Bridge (Lua ReaScript)     │                          │  - HTTP static serve      │
 │  - discover instances       │                          │  - WebSocket out          │
 │  - poll TrackFX_GetParam    │                          └────────────┬─────────────┘
-│  - OSC encode + send        │                                       │ WebSocket
+│  - write JSON state file    │                                       │ WebSocket
 └─────────────────────────────┘                                       ▼
                                                           ┌──────────────────────────┐
                                                           │  Viewer (three.js)       │
@@ -78,18 +78,25 @@ The viewer is DAW-agnostic; only the bridge is DAW-specific.
 ```
 
 - **Reaper bridge** — a Lua ReaScript (`reaper.defer` loop) that discovers dearVR instances,
-  polls `TrackFX_GetParam` for X/Y/Z, and sends OSC over UDP via LuaSocket.
-- **Relay** — a local Node.js process. OSC (UDP) in, WebSocket out, serves the static viewer over
-  HTTP on `127.0.0.1`. Holds last-known positions, staleness timers, and per-project config.
+  polls `TrackFX_GetParam` for X/Y/Z, and writes a JSON state file (no LuaSocket required —
+  Reaper does not bundle it).
+- **Relay** — a local Node.js process. Watches the bridge's JSON state file (and/or OSC/UDP) in,
+  WebSocket out, serves the static viewer over HTTP on `127.0.0.1`. Holds last-known positions,
+  staleness timers, and per-project config.
 - **Viewer** — a three.js app in a browser tab (later, an always-on-top native window running the
   same code).
 
-The relay hop exists because browsers cannot receive raw UDP. OSC/UDP is used for the
-bridge→relay hop because both Reaper (LuaSocket) and Max (future) speak it natively.
+The relay hop exists because browsers cannot receive raw UDP. The Reaper bridge ships positions
+via a JSON state file (LuaSocket is unavailable); OSC/UDP remains an alternative ingest for
+future bridges (e.g. Ableton).
 
 ---
 
 ## 5. Data Flow & Transport Protocol
+
+> **Transport:** the Reaper bridge ships positions via a **JSON state file** the relay watches
+> (LuaSocket is not bundled with Reaper). OSC/UDP is the alternative ingest. Full contract:
+> `docs/transport-protocol.md`.
 
 ### Addressing / object identity
 
@@ -97,9 +104,9 @@ Every object has a **stable ID** derived from the Reaper track GUID (not the mut
 Positions are namespaced per object:
 
 ```
-/obj/<stableId>/x   <float meters>
-/obj/<stableId>/y   <float meters>
-/obj/<stableId>/z   <float meters>
+/obj/<stableId>/x   <float 0-1>
+/obj/<stableId>/y   <float 0-1>
+/obj/<stableId>/z   <float 0-1>
 /obj/<stableId>/alive  <0|1>          # presence/validity flag
 /bridge/heartbeat   <timestamp>       # low-rate source liveness
 /bridge/transport   <play|stop|scrub> # transport state, for paused-vs-live UI
@@ -118,8 +125,6 @@ Positions are namespaced per object:
   0–1 to display space (center = 0.5).
 - **Convention:** X right, Y up, Z forward, **right-handed** (three.js native); a per-project axis
   override corrects any handedness/up-axis mismatch.
-- A **per-project axis-mapping override** is available so a mismatch can be corrected without code
-  changes.
 
 ### Sanitization & backpressure
 
@@ -322,6 +327,7 @@ materially reduce the first two risks.
 | D37 | Transport state              | Bridge sends play/stop/scrub state                                                             | Distinguish paused transport from stationary objects                                                    | Red Team  | 2026-12-16 |
 | D38 | Units (corrected)            | Normalized 0–1, not meters; X/Y/Z at fixed indices 4/5/6                                       | Verified via FX dump — plugin exposes only normalized params (corrects D25)                             | Interview | 2026-12-16 |
 | D39 | Polar risk resolved          | Both coordinate systems always exposed & synced; bridge reads X/Y/Z unconditionally            | Dump shows polar (1/2/3) and Cartesian (4/5/6) both present — no conversion needed (resolves D28)        | Interview | 2026-12-16 |
+| D40 | Bridge transport            | Reaper bridge writes a JSON state file (relay watches it); OSC retained as alternative         | LuaSocket not bundled with Reaper; Mavriq's ReaPack package did not expose require("socket")              | Interview | 2026-12-16 |
 
 ---
 
