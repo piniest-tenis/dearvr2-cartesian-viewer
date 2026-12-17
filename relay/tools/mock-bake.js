@@ -21,12 +21,13 @@ try {
 }
 
 const objects = {};
-for (const [id, o] of Object.entries(state.objects || {})) {
+for (const o of state.objects || []) {
+  if (!o.id) continue;
   const points = [];
   for (let t = 0; t <= 2; t += 0.5) {
     points.push({ t, x: o.x + 0.05 * Math.sin(t), y: o.y, z: o.z + 0.05 * Math.cos(t) });
   }
-  objects[id] = points;
+  objects[o.id] = points;
 }
 
 const ch = new CommandChannel(commandPath);
