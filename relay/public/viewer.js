@@ -6,16 +6,17 @@ import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer
 // ---------------------------------------------------------------------------
 const RANGE = 6;          // world units from center (0.5 normalized) to edge
 const TRAIL_LEN = 140;    // trail history length
-const MARKER_R = 0.18;
-const STALE_COLOR = 0x5a6672;
-const WIDTH_SCALE_MIN = 0.55; // ball size multiplier at Stereo Width = 0
-const WIDTH_SCALE_MAX = 2.0;  // ball size multiplier at Stereo Width = 1
+const MARKER_R = 0.06;    // base ball radius (scaled by Stereo Width)
+const BALL_OPACITY = 0.6; // semi-opaque: see overlapping balls
+const STALE_OPACITY = 0.35;
+const WIDTH_SCALE_MIN = 0.55;
+const WIDTH_SCALE_MAX = 2.0;
 const DEFAULT_WIDTH = 0.13;
 
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
-const objects = new Map(); // id -> { id, mesh, label, labelEl, trail, color, history, stale, hidden, width }
+const objects = new Map(); // id -> { id, mesh, label, labelEl, nameEl, coordsEl, trail, color, history, stale, hidden, width }
 
 // ---------------------------------------------------------------------------
 // Renderer / scene / camera
@@ -46,11 +47,25 @@ scene.add(dirLight);
 scene.add(new THREE.GridHelper(RANGE * 2.4, 24, 0x335577, 0x1c2631));
 scene.add(new THREE.AxesHelper(1.4));
 
-function makeLabel(text, extraClass) {
+function makeLabel(text) {
   const el = document.createElement('div');
-  el.className = 'object-label' + (extraClass ? ' ' + extraClass : '');
+  el.className = 'object-label';
   el.textContent = text;
   return el;
+}
+
+// Two-line label: name + live coordinates.
+function makeObjectLabel(name) {
+  const el = document.createElement('div');
+  el.className = 'object-label';
+  const nameEl = document.createElement('div');
+  nameEl.className = 'label-name';
+  nameEl.textContent = name;
+  const coordsEl = document.createElement('div');
+  coordsEl.className = 'label-coords';
+  coordsEl.textContent = '';
+  el.append(nameEl, coordsEl);
+  return { el, nameEl, coordsEl };
 }
 
 const listener = new THREE.Mesh(
@@ -85,6 +100,10 @@ function normDistance(x, y, z) {
 
 function scaleFromWidth(w) {
   return WIDTH_SCALE_MIN + (WIDTH_SCALE_MAX - WIDTH_SCALE_MIN) * (Number.isFinite(w) ? w : DEFAULT_WIDTH);
+}
+
+function formatCoords(x, y, z) {
+  return `${x.toFixed(2)}  ${y.toFixed(2)}  ${z.toFixed(2)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -155,20 +174,23 @@ function pushTrail(obj) {
 // ---------------------------------------------------------------------------
 // Object management
 // ---------------------------------------------------------------------------
+function ballRadius(width) {
+  return MARKER_R * scaleFromWidth(width);
+}
+
 function setStale(obj, stale) {
   if (obj.stale === stale) return;
   obj.stale = stale;
-  obj.mesh.material.color.set(stale ? STALE_COLOR : obj.color);
-  obj.mesh.material.transparent = true;
-  obj.mesh.material.opacity = stale ? 0.35 : 1;
-  obj.mesh.material.needsUpdate = true;
+  obj.mesh.material.opacity = stale ? STALE_OPACITY : BALL_OPACITY;
   obj.labelEl.classList.toggle('stale-label', stale);
+  const it = legendItems.get(obj.id);
+  if (it) it.li.classList.toggle('legend-stale', stale);
 }
 
 function placeLabel(obj) {
   obj.label.position.set(
     obj.mesh.position.x,
-    obj.mesh.position.y + MARKER_R * scaleFromWidth(obj.width) + 0.3,
+    obj.mesh.position.y + ballRadius(obj.width) + 0.15,
     obj.mesh.position.z
   );
 }
@@ -181,6 +203,7 @@ function applyWidth(obj) {
 function applyHidden(obj) {
   obj.mesh.visible = !obj.hidden;
   obj.trail.line.visible = !obj.hidden;
+  obj.label.visible = !obj.hidden;
   const it = legendItems.get(obj.id);
   if (it) {
     it.toggle.checked = !obj.hidden;
@@ -194,17 +217,21 @@ function addObject(id, data) {
 
   const mesh = new THREE.Mesh(
     new THREE.SphereGeometry(MARKER_R, 24, 16),
-    new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.15 })
+    new THREE.MeshStandardMaterial({
+      color, roughness: 0.35, metalness: 0.1,
+      transparent: true, opacity: BALL_OPACITY, depthWrite: false
+    })
   );
   mesh.position.copy(world);
   mesh.userData.id = id;
 
-  const labelEl = makeLabel(data.label || id);
+  const { el: labelEl, nameEl, coordsEl } = makeObjectLabel(data.label || id);
+  coordsEl.textContent = formatCoords(data.x, data.y, data.z);
   const label = new CSS2DObject(labelEl);
 
   const trail = makeTrail(color);
   const obj = {
-    id, mesh, label, labelEl, trail, color,
+    id, mesh, label, labelEl, nameEl, coordsEl, trail, color,
     history: [world.clone()],
     stale: false,
     hidden: !!data.hidden,
@@ -230,6 +257,7 @@ function updateObject(id, x, y, z, stale, width) {
 
   const world = toWorld(x, y, z);
   obj.mesh.position.copy(world);
+  obj.coordsEl.textContent = formatCoords(x, y, z);
 
   if (Number.isFinite(width) && width !== obj.width) {
     obj.width = width;
@@ -273,7 +301,10 @@ function addLegendItem(id, data) {
   toggle.checked = !data.hidden;
   toggle.title = 'show / hide';
   toggle.addEventListener('change', () => {
-    sendOverride(id, { hidden: !toggle.checked });
+    const hidden = !toggle.checked;
+    const obj = objects.get(id);
+    if (obj) { obj.hidden = hidden; applyHidden(obj); } // apply immediately
+    sendOverride(id, { hidden });
   });
 
   const swatch = document.createElement('span');
@@ -296,8 +327,7 @@ function addLegendItem(id, data) {
 function updateLegendItem(obj, x, y, z) {
   const it = legendItems.get(obj.id);
   if (!it) return;
-  it.pos.textContent = `${x.toFixed(2)} ${y.toFixed(2)} ${z.toFixed(2)}`;
-  it.li.classList.toggle('legend-stale', obj.stale);
+  it.pos.textContent = formatCoords(x, y, z);
 }
 
 function removeLegendItem(id) {
@@ -339,7 +369,7 @@ function updateReadout(obj) {
   const x = p.x / RANGE + 0.5;
   const y = p.y / RANGE + 0.5;
   const z = p.z / RANGE + 0.5;
-  readoutLabel.textContent = obj.labelEl.textContent;
+  readoutLabel.textContent = obj.nameEl.textContent;
   readoutCoords.innerHTML =
     `X&nbsp; ${x.toFixed(3)}<br>` +
     `Y&nbsp; ${y.toFixed(3)}<br>` +
@@ -417,7 +447,7 @@ function handleSnapshot(m) {
       addLegendItem(id, data);
     } else {
       if (data.color !== undefined) obj.color = new THREE.Color(data.color);
-      if (data.label !== undefined && obj.labelEl.textContent !== data.label) obj.labelEl.textContent = data.label;
+      if (data.label !== undefined && obj.nameEl.textContent !== data.label) obj.nameEl.textContent = data.label;
       obj.hidden = !!data.hidden;
       applyHidden(obj);
     }
@@ -438,12 +468,12 @@ function handleObject(m) {
   const obj = objects.get(m.id);
   const it = legendItems.get(m.id);
   if (m.label !== undefined) {
-    if (obj) obj.labelEl.textContent = m.label;
+    if (obj) obj.nameEl.textContent = m.label;
     if (it) it.name.textContent = m.label;
   }
   if (m.color !== undefined) {
     const c = new THREE.Color(m.color);
-    if (obj && !obj.stale) { obj.color = c; obj.mesh.material.color.set(c); obj.trail.color.copy(c); }
+    if (obj) { obj.color = c; obj.mesh.material.color.set(c); obj.trail.color.copy(c); }
     if (it) it.swatch.style.background = m.color;
   }
   if (m.hidden !== undefined && obj) {
@@ -468,8 +498,8 @@ function handleBridge(b) {
 // ---------------------------------------------------------------------------
 // Input: left drag = yaw · middle drag = full orbit · wheel = zoom · hover
 // ---------------------------------------------------------------------------
-let dragging = false;   // left button: horizontal yaw
-let orbiting = false;   // middle button: full orbit
+let dragging = false;
+let orbiting = false;
 let lastX = 0;
 let lastY = 0;
 
@@ -521,7 +551,6 @@ renderer.domElement.addEventListener('pointerleave', () => {
   if (!dragging && !orbiting) { setHover(null); updateReadout(null); }
 });
 
-// Suppress middle-click autoscroll.
 renderer.domElement.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
 window.addEventListener('auxclick', (e) => { if (e.button === 1) e.preventDefault(); });
 

@@ -110,7 +110,7 @@ wss.on('connection', (ws) => {
       if ('hidden' in msg) patch.hidden = !!msg.hidden;
       config.setOverride(msg.id, patch);
       state.applyOverride(msg.id, patch);
-      broadcast({ type: 'overrides', id: msg.id, ...patch });
+      broadcast({ type: 'object', id: msg.id, ...patch });
     } else if (msg.type === 'saveConfig') {
       config.save();
     }

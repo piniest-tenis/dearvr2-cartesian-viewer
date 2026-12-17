@@ -128,7 +128,11 @@ html, body {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
   white-space: nowrap;
   pointer-events: none;
+  text-align: center;
+  line-height: 1.25;
 }
+.object-label .label-name { font-weight: 600; }
+.object-label .label-coords { font-size: 9px; color: #9fb2c4; }
 .stale-label { opacity: 0.45; }
 
 /* --- controls hint --- */
