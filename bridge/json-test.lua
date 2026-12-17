@@ -4,7 +4,9 @@
 
 local src = debug.getinfo(1, "S").source
 local path = src:match("^@(.*)$") or src
-local dir = path:match("(.*)[/\\]") or ""
+-- Strip the filename (everything after the last separator), keeping the
+-- directory WITH its trailing \ or /.
+local dir = path:gsub("[^/\\]+$", "")
 local json = dofile(dir .. "json.lua")
 
 local failures = 0
