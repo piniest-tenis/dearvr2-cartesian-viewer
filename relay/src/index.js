@@ -10,6 +10,7 @@ const { WebSocketServer } = require('ws');
 const log = require('./logger');
 const { State } = require('./state');
 const { Config } = require('./config');
+const { SceneModel } = require('./scene-model');
 const { sanitizeInt } = require('./util');
 
 // --- CLI args ---
@@ -24,6 +25,7 @@ const HTTP_PORT = parseInt(arg('--http-port', '8001'), 10);
 const CONFIG_PATH = arg('--config', path.join(__dirname, '..', 'config.json'));
 const PUBLIC_DIR = path.resolve(arg('--public', path.join(__dirname, '..', 'public')));
 const FILE_PATH = arg('--file', path.join(os.tmpdir(), 'dearvr-monitor', 'state.json'));
+const SCENE_PATH = arg('--scene', path.join(__dirname, '..', 'scene.json'));
 
 const STALE_MS = 1500;          // object considered stale after this without a report
 const BRIDGE_TIMEOUT_MS = 3000; // bridge considered offline after this without a heartbeat
@@ -32,6 +34,7 @@ const MAX_BUFFERED = 1_000_000; // per-client backpressure threshold (bytes)
 
 const config = new Config(CONFIG_PATH);
 const state = new State(config);
+const sceneModel = new SceneModel(SCENE_PATH);
 
 // --- Static file server (path-confined) ---
 const MIME = {
