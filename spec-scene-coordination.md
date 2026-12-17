@@ -1,0 +1,256 @@
+# Scene Coordination (Listener & Automation Bake) — Specification
+
+- **Status:** Draft (interview + red-team complete)
+- **Date:** 2026-12-17
+- **Baseline:** `7323df9` (extends `spec-dearvr-object-monitor.md`)
+- **Input:** Free-text requirement
+
+---
+
+## 1. Overview / Problem Statement
+
+The monitor (v1) makes every dearVR object visible in one shared 3D scene, but dearVR has a
+**static listener at the origin**. To "move the listener" through a scene — walking past fixed
+objects while characters move — there is no listener to move; the only way to realize it is to
+rewrite every object's dearVR automation as the inverse of the listener's motion.
+
+**This feature turns the tool into a scene coordinator:** it maintains a virtual listener, lets it
+track a character (or a group centroid), and **bakes each object's dearVR automation** so the
+scene stays coherent — fixed objects stay world-fixed, moving characters keep their world paths,
+and the listener's facing is always sensible.
+
+---
+
+## 2. Goals & Non-Goals
+
+### Goals
+
+- One virtual **listener** with position + orientation over time.
+- **Objects** = top-level dearVR instances only; nested child instances are ignored.
+- Per-object **modes** controlling how each object responds to listener movement.
+- **Track** a character or group centroid (keyframed offset, look-at facing).
+- **Bake** — write each object's dearVR automation as the inverse listener transform, over the
+  listener's active span only.
+- **Preview then commit** (single undoable Reaper step).
+
+### Non-Goals (v1)
+
+- No parent/child transforms (nested dearVR ignored).
+- No authored listener *facing* curve (facing is derived look-at).
+- No real-time drag-to-bake (bake is a preview-then-commit action).
+- No Ableton support (Reaper only, consistent with v1).
+
+---
+
+## 3. Core Model
+
+There is one virtual **listener** = the shared dearVR origin. Its state over time is
+`P_listener(t)` (position) and `R_listener(t)` (orientation).
+
+Every object has a **world-space position** `world_i(t)`. Its dearVR automation is the inverse
+listener transform:
+
+```
+dearVR_i(t) = R_listener(t)⁻¹ · ( world_i(t) − P_listener(t) )
+```
+
+The tool's job: given the listener path and each object's world behavior, write each track's
+dearVR automation so the scene is coherent.
+
+### Object modes
+
+| Mode | `world_i(t)` | Bake behavior |
+| --- | --- | --- |
+| **scene-fixed** (default) | constant (pinned) | dearVR automation GENERATED to keep it world-fixed |
+| **fluid, preserve-world-path** | its existing Reaper automation | re-baked (inverse listener) so its world path is preserved |
+| **fluid, ride-listener** | its dearVR automation is left untouched | moves WITH the listener on top of its own motion |
+| **tracked anchor** | ground-truth input | baked to a **constant** (the offset) within the span |
+
+`fluid` objects carry a per-object flag choosing preserve-world-path vs ride-listener.
+
+---
+
+## 4. Listener Motion
+
+- **Primary:** the listener **tracks** a character or a **group centroid**, with a **keyframed
+  offset** (the offset is itself a curve over time) and **facing = look-at the anchor** (derived,
+  never authored).
+- **Secondary (rare):** an independently authored path.
+- **Group tracking** = the **centroid** of the tracked characters (top-level objects; children are
+  not members). Members that are stale/muted are excluded from the centroid.
+
+### Listener track
+
+The listener path lives on a dedicated **"Listener" track** holding a dearVR instance used purely
+as a position marker (its X/Y/Z = `P_listener`). The tool reads this track as the listener path and
+writes the derived path into it when tracking, so the listener is a first-class, visible, editable
+Reaper track. Facing is derived (look-at) at bake time; no rotation lanes in v1.
+
+### Tracking toggle
+
+The tracking *decision* (what to track, offset, on/off) is tool-side state. Its *effect* is
+materialized in the listener track: turning tracking off freezes the listener track at its current
+path, which then behaves as ordinary authored automation.
+
+### Edge definitions
+
+- **Active span** = the union of the anchor's motion span and the offset-keyframe span (so
+  offset-only motion over a stationary anchor still counts as active).
+- **Degenerate facing** (anchor within epsilon of the listener, or vertical): fall back to holding
+  the last facing, then world −Z.
+- **Steps/discontinuities** in the source path are rejected (warn) or clamped to a max rate.
+
+---
+
+## 5. The Bake
+
+- **Time span:** the listener's active span only; tracks untouched outside it.
+- **Workflow:** PREVIEW (dry-run — show the re-baked scene in the viewer without writing) →
+  COMMIT (write as a single undoable Reaper step).
+- **Write mechanism:** `GetFXEnvelope(track, fx, paramIndex, true)` + `InsertEnvelopePoint`, wrapped
+  in `Undo_BeginBlock`/`Undo_EndBlock` + `Undo_OnStateChangeEx` (exactly one undo point).
+- **Transform locus:** the **relay computes the exact point lists** (single implementation, JS);
+  the Lua bridge only **applies** them via `InsertEnvelopePoint`. This keeps the preview
+  (browser/relay) and the commit (Lua) bit-compatible — no dual-transform drift.
+- **Precision:** bake reads use full precision (not the display-only `%.4f` bridge stream).
+- **Decimation:** error-bounded — emit points only where the curve bends beyond tolerance, so point
+  count scales with path complexity, not wall-clock.
+- **Envelope discipline:** points inserted in ascending time, then `Envelope_SortPoints`; a step is
+  two points epsilon apart. Shape is flattened to linear (documented).
+
+---
+
+## 6. Architecture
+
+```
+Reaper (dearVR × N + Listener track)
+   └─ bridge (Lua) ◄──reads state file──┐   (existing monitor path)
+        ▲                               │
+        │  command file (polled)        ▼
+        └── Relay (Node) ──WebSocket──► Viewer (three.js)
+             • world-space scene model
+             • computes bake point lists
+```
+
+- **Reverse command channel:** a second file the relay writes and the bridge polls. Writes are
+  **atomic (tmp + rename)** and carry a **monotonic command id** (bridge ignores replayed/out-of-
+  order ids).
+- **Scene model (source of truth):** a persistent world-space model per project. The **authored**
+  world path of each fluid object is stored at first capture and **never re-derived from Reaper
+  automation** (prevents re-bake accumulation). Stored as sparse keyframes, capped.
+- **Drift detection:** envelope fingerprints captured at bake time; a mismatch before the next bake
+  warns and offers an explicit "re-import from Reaper."
+- **Project linkage:** the model stores a project fingerprint (track-GUID set + envelope hashes) to
+  detect save-as/restore-backup mismatches.
+
+---
+
+## 7. Safety & Robustness
+
+- **Commit:** pre-validate all (track GUID, FX index, param index) via `ValidatePtr2` + parameter
+  NAME check before writing; wrap the commit in `pcall`/`xpcall` and always call `Undo_EndBlock` in
+  the error path; check every `InsertEnvelopePoint` boolean and abort (restore prior state) on
+  first failure.
+- **Finite guards:** explicit `type(v)=='number' and v==v` checks before any transform (the `or 0.5`
+  pattern is a NaN blind spot).
+- **Gates:** commit is refused unless transport is **stopped** (abort if playback starts mid-bake);
+  parameter names at indices 4/5/6 are verified to be X/Y/Z before any write.
+- **Performance:** chunked `InsertEnvelopePoint` with `PreventUIRefresh(true)` and `reaper.defer`
+  yielding between chunks, keeping the undo block around the whole commit but never freezing the UI.
+
+---
+
+## 8. Security Considerations
+
+The write path inverts the read-only threat model: a spoofed commit could write automation. The
+user **accepts this risk for a single-machine, localhost tool** (consistent with the v1 posture),
+and it is **memorialized in a GitHub issue** to resolve before any wider release. Recommended
+future hardening (recorded, not applied): in-Reaper commit confirmation, WebSocket Origin check,
+authenticated command file (nonce).
+
+---
+
+## 9. Edge Cases
+
+- Stationary anchor + moving offset → active span includes offset span (D27).
+- Anchor teleports (step in automation) → reject/warn or clamp rate.
+- NaN read → rejected (finite guard).
+- Track/FX deleted mid-bake → pre-validation + `pcall` abort.
+- Hand-edit between bakes → fingerprint mismatch → warn + re-import.
+- Tempo/timebase change → baked points are absolute-time; documented tempo-dependency (re-bake
+  after tempo edits).
+- Polar-mode instance → Cartesian writes verified by spike; else force/validate Cartesian before
+  bake.
+
+---
+
+## 10. Decisions Log
+
+| ID  | Topic                   | Decision                                                                                     | Rationale                                                                 | Source    | Date       |
+| --- | ----------------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | --------- | ---------- |
+| D1  | Core concept            | Virtual listener; bake = `dearVR_i = R⁻¹·(world_i − P)`                                       | dearVR has no listener; shared origin synthesized                         | Interview | 2026-12-17 |
+| D2  | Object scope            | Top-level dearVR instances only; ignore nested children                                       | dearVR stereo input collapses cascaded children to a stereo image          | Interview | 2026-12-17 |
+| D3  | Object modes            | scene-fixed / fluid-preserve-world-path / fluid-ride-listener / tracked-anchor                | Covers fixed objects + moving characters                                  | Interview | 2026-12-17 |
+| D4  | Fluid flag              | Per-object flag: preserve-world-path vs ride-listener                                          | User wants per-object control                                             | Interview | 2026-12-17 |
+| D5  | Listener motion         | Mostly track a character/group centroid; authored path rare                                   | User's primary workflow                                                   | Interview | 2026-12-17 |
+| D6  | Offset                  | Keyframed offset (curve over time), world-space                                              | Allow drift toward/away/around the anchor                                 | Interview | 2026-12-17 |
+| D7  | Facing                  | Look-at anchor (derived), never authored                                                      | Point sources have no orientation                                         | Interview | 2026-12-17 |
+| D8  | Group tracking          | Centroid of tracked characters; exclude stale/muted members                                    | Follow N characters                                                       | Interview | 2026-12-17 |
+| D9  | Bake span               | Listener's active span only                                                                    | Don't touch automation outside the move                                   | Interview | 2026-12-17 |
+| D10 | Workflow                | Preview (dry-run) then commit (single undo step)                                              | Verisimilitude check before destructive write                              | Interview | 2026-12-17 |
+| D11 | Fluid source            | Existing Reaper automation (read)                                                             | User animates characters in Reaper                                        | Interview | 2026-12-17 |
+| D12 | Source of truth         | Persistent world-space scene model; authored path stored, never re-read from baked output      | Clean re-bakes, no accumulation                                            | Interview | 2026-12-17 |
+| D13 | Anchor bake             | Tracked anchor flattened to a constant (the offset) within the span                           | Listener absorbs the anchor's motion                                      | Interview | 2026-12-17 |
+| D14 | Drift                   | Envelope fingerprint + warn + explicit re-import                                              | Hand-edits between bakes                                                  | Interview | 2026-12-17 |
+| D15 | Listener track          | Dedicated dearVR-marker track holds listener X/Y/Z                                            | Listener is first-class, visible, editable                                 | Interview | 2026-12-17 |
+| D16 | Tracking toggle         | Tool-side flag; consequence materialized in the listener track                                 | Reaper has no "tracking" concept                                          | Interview | 2026-12-17 |
+| D17 | Security                | Accept write-back risks (single machine); memorialize in issue                                 | Same posture as read-only; revisit for wider release                       | Red Team  | 2026-12-17 |
+| D18 | Commit robustness       | `pcall` + always `Undo_EndBlock` + return checks + pre-validation                              | Mid-bake failure must not corrupt undo or leave a half-baked scene         | Red Team  | 2026-12-17 |
+| D19 | Finite guards           | Explicit `type=='number' and v==v` checks in Lua                                              | `or 0.5` is a NaN blind spot                                              | Red Team  | 2026-12-17 |
+| D20 | Performance             | Chunked yielding + `PreventUIRefresh` + error-bounded decimation                              | ~288k points would freeze the UI                                          | Red Team  | 2026-12-17 |
+| D21 | Command channel         | Atomic tmp+rename command file + monotonic command id                                         | Truncated/forged commands                                                  | Red Team  | 2026-12-17 |
+| D22 | Transform locus         | Relay computes exact point lists; bridge only applies                                          | JS preview == Lua commit (no dual transform)                               | Red Team  | 2026-12-17 |
+| D23 | Precision               | Full-precision bake reads (not `%.4f`)                                                        | Avoid quantizing the world model                                          | Red Team  | 2026-12-17 |
+| D24 | Gates                   | Commit gated on transport stopped; param-name verified before write                           | Live-read race; destructive index shift                                   | Red Team  | 2026-12-17 |
+| D25 | Envelope order          | Ascending insert + `Envelope_SortPoints` + epsilon steps                                      | Reaper requires sorted points                                              | Red Team  | 2026-12-17 |
+| D26 | Matrix                  | Orthonormal transpose inverse + epsilon clamps; degenerate-facing fallback                    | Numerical stability; look-at degeneracy                                   | Red Team  | 2026-12-17 |
+| D27 | Active span def         | Union of anchor-motion + offset-keyframe spans                                               | Stationary anchor with moving offset                                       | Red Team  | 2026-12-17 |
+| D28 | Polish bundle           | Sparse scene storage, `Undo_OnStateChangeEx`, project fingerprint, linear shapes              | Minor robustness polish                                                   | Red Team  | 2026-12-17 |
+
+---
+
+## 11. Dependency Graph & Implementation Order
+
+```
+[1] Spike: Cartesian writes on polar-mode instances; InsertEnvelopePoint/GetFXEnvelope behavior
+        │
+        ▼
+[2] Scene model (relay): world-space model, object modes, listener path, fingerprints
+        │
+        ├──────────────┐
+        ▼              ▼
+[3] Bake engine     [4] Reverse command channel (atomic command file + ids)
+   (relay: compute     (relay → bridge polling)
+    exact point lists)
+        │              │
+        └──────┬───────┘
+               ▼
+[5] Bridge write-back (Lua): apply points via GetFXEnvelope/InsertEnvelopePoint,
+    pcall + Undo_EndBlock, chunked yielding, transport-stopped gate, param-name verify
+               │
+               ▼
+[6] Preview UI (viewer): tracking controls (anchor, offset, group), dry-run render
+               │
+               ▼
+[7] Commit UX: in-viewer "apply" → relay computes → bridge writes (single undo step)
+               │
+               ▼
+[8] Listener track support (DearVR marker) + tracking toggle freeze semantics
+               │
+               ▼
+[9] Drift detection + re-import; decimation; robustness tests (NaN, mid-bake abort, teleport)
+```
+
+**Build order rationale:** [1] de-risks the two Reaper/dearVR API assumptions. [2] is the source of
+truth everything else depends on. [3] and [4] proceed in parallel. [5] is the only destructive
+piece and gates on [2]. [6]–[8] are the UX. [9] is the robustness pass.
