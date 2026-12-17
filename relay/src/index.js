@@ -12,7 +12,7 @@ const { State } = require('./state');
 const { Config } = require('./config');
 const { SceneModel } = require('./scene-model');
 const { CommandChannel } = require('./command-channel');
-const { previewFromPositions, bake } = require('./bake-engine');
+const { previewFromPositions, worldPositions, bake } = require('./bake-engine');
 const { sanitizeInt } = require('./util');
 
 // --- CLI args ---
@@ -85,13 +85,24 @@ function broadcast(obj) {
   for (const ws of clients) send(ws, obj);
 }
 
-// Compute the static dry-run preview from current positions + scene model.
+// Compute the dry-run preview (dearVR bake result + world-space positions) from
+// current positions + scene model.
 function broadcastPreview() {
   const positions = {};
   for (const [id, o] of state.objects) positions[id] = { x: o.x, y: o.y, z: o.z };
-  const listenerPos = state.listener ? [state.listener.x, state.listener.y, state.listener.z] : null;
+  const listener = state.listener;
+  const listenerPos = listener ? [listener.x, listener.y, listener.z] : null;
+  const listenerPath = listener && listener.path && listener.path.length ? listener.path : null;
+  const playhead = state.bridge.playhead;
   const preview = previewFromPositions(sceneModel, positions, listenerPos);
-  broadcast({ type: 'preview', ...preview });
+  const world = worldPositions(sceneModel, positions, listenerPath, listenerPos, playhead);
+  broadcast({
+    type: 'preview',
+    listenerPos,
+    listenerForward: world.listenerForward,
+    objects: preview.objects,
+    worldObjects: world.objects
+  });
 }
 
 // Capture each FIXED object's world position once (first seen). Prevents re-bake
@@ -317,8 +328,8 @@ setInterval(() => {
   }
 }, STALE_MS);
 
-// Periodic preview refresh so the dry-run follows live motion.
-setInterval(broadcastPreview, 500);
+// Periodic preview refresh so the dry-run + world view follow live motion/scrubbing.
+setInterval(broadcastPreview, 100);
 
 server.listen(HTTP_PORT, HOST, () => log(`http+ws on http://${HOST}:${HTTP_PORT}`));
 log(`osc on udp://${HOST}:${OSC_PORT}`);

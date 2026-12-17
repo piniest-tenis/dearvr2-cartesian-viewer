@@ -283,6 +283,8 @@ function addObject(id, data) {
     history: [{ p: world.clone(), t: performance.now() }],
     status: data.status || 'fixed',
     offset: data.offset || { x: 0.5, y: 0.5, z: 0.5 },
+    dearVR: { x: data.x, y: data.y, z: data.z },  // live dearVR (normalized)
+    worldPos: null,                                // world position (normalized), from the relay
     stale: false,
     hidden: !!data.hidden,
     width: Number.isFinite(data.width) ? data.width : DEFAULT_WIDTH
@@ -305,21 +307,35 @@ function updateObject(id, x, y, z, stale, width) {
   if (!obj) return;
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
 
-  const world = toWorld(x, y, z);
-  obj.mesh.position.copy(world);
+  obj.dearVR = { x, y, z };
   obj.coordsEl.textContent = formatCoords(x, y, z);
 
   if (Number.isFinite(width) && width !== obj.width) {
     obj.width = width;
     obj.mesh.scale.setScalar(scaleFromWidth(width));
   }
-  placeLabel(obj);
 
-  obj.history.push({ p: world, t: performance.now() });
+  const renderPos = reposition(obj);
+  obj.history.push({ p: renderPos, t: performance.now() });
   if (obj.history.length > TRAIL_LEN) obj.history.shift();
   pushTrail(obj);
   setStale(obj, !!stale);
   updateLegendItem(obj, x, y, z);
+}
+
+// The scene-space position an object should render at, depending on the view.
+function renderVector(obj) {
+  if (viewMode === 'world' && obj.worldPos) {
+    return toWorld(obj.worldPos.x, obj.worldPos.y, obj.worldPos.z);
+  }
+  return toWorld(obj.dearVR.x, obj.dearVR.y, obj.dearVR.z);
+}
+
+function reposition(obj) {
+  const v = renderVector(obj);
+  obj.mesh.position.copy(v);
+  placeLabel(obj);
+  return v;
 }
 
 function removeObject(id) {
@@ -345,21 +361,38 @@ const ghosts = new Map(); // id -> ghost mesh (preview position)
 
 // World / Listener view (D35/D36). World = listener moves, objects fixed.
 let viewMode = 'world';
-let worldListener = null;     // {x,y,z} — derived listener world position (tracking)
-let listenerTrackPos = null;  // {x,y,z} — the Listener track's authored position
+let worldListener = null;      // {x,y,z} — the listener's current authored position
+let listenerTrackPos = null;   // {x,y,z} — the Listener track's position (snapshot fallback)
+let listenerForward = null;    // [x,y,z] — listener facing (world-space forward)
 
 function positionListenerMarker(x, y, z) {
   listenerGroup.position.copy(toWorld(x, y, z));
 }
 
+function orientListener(forward) {
+  if (forward && forward.length === 3) {
+    const fwd = new THREE.Vector3(forward[0], forward[1], forward[2]);
+    if (fwd.lengthSq() > 1e-9) {
+      listenerGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), fwd.normalize());
+      return;
+    }
+  }
+  listenerGroup.quaternion.identity();
+}
+
 function applyView() {
+  // Reposition objects for the active view (world vs. dearVR/listener space).
+  for (const obj of objects.values()) reposition(obj);
+  // Listener marker.
   if (viewMode === 'world') {
     if (worldListener) positionListenerMarker(worldListener.x, worldListener.y, worldListener.z);
     else if (listenerTrackPos) positionListenerMarker(listenerTrackPos.x, listenerTrackPos.y, listenerTrackPos.z);
     else positionListenerMarker(0.5, 0.5, 0.5);
+    orientListener(listenerForward);
   } else {
-    // DearVR/listener view: listener at the origin.
+    // DearVR/listener view: listener at the origin, facing +Z.
     positionListenerMarker(0.5, 0.5, 0.5);
+    orientListener(null);
   }
 }
 
@@ -488,6 +521,7 @@ viewButtons.forEach((btn) => btn.addEventListener('click', () => {
   viewButtons.forEach((b) => b.classList.remove('active'));
   btn.classList.add('active');
   viewMode = btn.dataset.view;
+  clearTrails(); // trails are in a different coordinate space now
   applyView();
 }));
 
@@ -771,6 +805,12 @@ function handlePreview(m) {
   worldListener = (m.listenerPos && m.listenerPos.length === 3)
     ? { x: m.listenerPos[0], y: m.listenerPos[1], z: m.listenerPos[2] }
     : null;
+  listenerForward = (m.listenerForward && m.listenerForward.length === 3) ? m.listenerForward : null;
+  const wmap = m.worldObjects || {};
+  for (const obj of objects.values()) {
+    const w = wmap[obj.id];
+    obj.worldPos = w ? { x: w.x, y: w.y, z: w.z } : null;
+  }
   updateGhosts(m);
   applyView();
 }
@@ -781,6 +821,8 @@ function handleBakeStatus(m) {
 
 function handleSceneReset() {
   worldListener = null;
+  listenerForward = null;
+  for (const obj of objects.values()) obj.worldPos = null;
   viewMode = 'world';
   viewButtons.forEach((b) => b.classList.toggle('active', b.dataset.view === 'world'));
   for (const id of [...ghosts.keys()]) removeGhost(id);

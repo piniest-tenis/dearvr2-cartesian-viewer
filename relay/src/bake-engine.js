@@ -95,6 +95,15 @@ function toListener(frame, pos, world) {
   ];
 }
 
+// listener-local -> world (forward transform). world = P + R · local.
+function listenerToWorld(frame, P, local) {
+  return [
+    P[0] + frame.right[0] * local[0] + frame.up[0] * local[1] + frame.forward[0] * local[2],
+    P[1] + frame.right[1] * local[0] + frame.up[1] * local[1] + frame.forward[1] * local[2],
+    P[2] + frame.right[2] * local[0] + frame.up[2] * local[1] + frame.forward[2] * local[2]
+  ];
+}
+
 // ---- decimation (error-bounded: keep a point if it deviates from the chord) ----
 function pointToChordDist(p, a, b) {
   const ab = sub(b, a);
@@ -215,6 +224,46 @@ function previewFromPositions(sceneModel, positions, listenerPos) {
 }
 
 // ---------------------------------------------------------------------------
+// World positions: where each object sits in world space at the CURRENT listener
+// position + facing (for the viewer's World view). Fixed objects show their
+// pinned world position; tracked-single show P + R·offset; dynamic show
+// P + R·(dearVR − center).
+// ---------------------------------------------------------------------------
+function worldPositions(sceneModel, positions, listenerPath, listenerPos, playhead) {
+  const P = listenerPos && listenerPos.length === 3 && isFiniteVec(listenerPos) ? listenerPos : null;
+  const t = Number.isFinite(playhead) ? playhead : (listenerPath && listenerPath.length ? listenerPath[0].t : 0);
+  let facing = null;
+  if (P && listenerPath && listenerPath.length > 0) facing = velocityFacing(listenerPath, t, null);
+  const frame = facing || frameFromForward([0, 0, 1]);
+
+  const objects = {};
+  for (const [id, o] of Object.entries(positions || {})) {
+    const obj = sceneModel.data.objects[id];
+    const mode = obj ? obj.mode : 'fixed';
+    if (mode === 'fixed') {
+      const world = (obj && obj.world && obj.world.length) ? obj.world[0] : null;
+      objects[id] = world ? { x: world.x, y: world.y, z: world.z } : { x: o.x, y: o.y, z: o.z };
+    } else if (mode === 'tracked-single') {
+      const off = obj.offset || { x: 0.5, y: 0.5, z: 0.5 };
+      if (P) {
+        const w = listenerToWorld(frame, P, [off.x - 0.5, off.y - 0.5, off.z - 0.5]);
+        objects[id] = { x: w[0], y: w[1], z: w[2] };
+      } else {
+        objects[id] = { x: off.x, y: off.y, z: off.z };
+      }
+    } else { // dynamic
+      if (P) {
+        const w = listenerToWorld(frame, P, [o.x - 0.5, o.y - 0.5, o.z - 0.5]);
+        objects[id] = { x: w[0], y: w[1], z: w[2] };
+      } else {
+        objects[id] = { x: o.x, y: o.y, z: o.z };
+      }
+    }
+  }
+  return { listenerPos: P, listenerForward: facing ? facing.forward : null, objects };
+}
+
+// ---------------------------------------------------------------------------
 // Teleport detection: a step larger than `threshold` (normalized units) between
 // consecutive keyframes is a discontinuity (the listener teleports, producing a
 // step in every object at once). Returns { index, distance } or null.
@@ -233,6 +282,6 @@ function detectTeleport(path, threshold) {
 }
 
 module.exports = {
-  bake, bakeObject, previewFromPositions, detectTeleport,
-  frameFromForward, velocityFacing, toListener, samplePath, decimate, TOLERANCE
+  bake, bakeObject, previewFromPositions, worldPositions, detectTeleport,
+  frameFromForward, velocityFacing, toListener, listenerToWorld, samplePath, decimate, TOLERANCE
 };
