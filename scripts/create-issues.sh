@@ -4,23 +4,26 @@
 # Run from the repo root. Idempotent for labels; re-run guards against duplicate titles.
 set -euo pipefail
 
+# Override to the Windows gh from WSL (e.g. GH_BIN=gh.exe) or a custom path.
+GH_BIN="${GH_BIN:-gh}"
+
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_dir"
 
 # --- Labels (ignore "already exists") ---
-gh label create v1        --color 0e8a16 2>/dev/null || true
-gh label create spike     --color d73a4a 2>/dev/null || true
-gh label create spec      --color 0075ca 2>/dev/null || true
-gh label create relay     --color fbca04 2>/dev/null || true
-gh label create bridge    --color 1d76db 2>/dev/null || true
-gh label create viewer    --color 5319e7 2>/dev/null || true
-gh label create ops       --color bfdadc 2>/dev/null || true
-gh label create hardening --color 7057ff 2>/dev/null || true
-gh label create later     --color c5def5 2>/dev/null || true
-gh label create deferred  --color e4e669 2>/dev/null || true
+"$GH_BIN" label create v1        --color 0e8a16 2>/dev/null || true
+"$GH_BIN" label create spike     --color d73a4a 2>/dev/null || true
+"$GH_BIN" label create spec      --color 0075ca 2>/dev/null || true
+"$GH_BIN" label create relay     --color fbca04 2>/dev/null || true
+"$GH_BIN" label create bridge    --color 1d76db 2>/dev/null || true
+"$GH_BIN" label create viewer    --color 5319e7 2>/dev/null || true
+"$GH_BIN" label create ops       --color bfdadc 2>/dev/null || true
+"$GH_BIN" label create hardening --color 7057ff 2>/dev/null || true
+"$GH_BIN" label create later     --color c5def5 2>/dev/null || true
+"$GH_BIN" label create deferred  --color e4e669 2>/dev/null || true
 
 # Guard: skip creating an issue whose title already exists.
-exists() { gh issue list --search "\"$1\" in:title" --limit 1 --json number | grep -q 'number' && echo y || echo n; }
+exists() { "$GH_BIN" issue list --search "\"$1\" in:title" --limit 1 --json number | grep -q 'number' && echo y || echo n; }
 
 create() {
   local title="$1"; shift
@@ -30,7 +33,7 @@ create() {
     echo "SKIP (already exists): $title"
     return 0
   fi
-  gh issue create --title "$title" --label "$labels" --body "$body"
+  "$GH_BIN" issue create --title "$title" --label "$labels" --body "$body"
 }
 
 create "Verify dearVR PRO 2 parameter surface (spike)" "v1,spike" "$(cat <<'EOF'
