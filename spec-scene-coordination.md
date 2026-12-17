@@ -193,6 +193,24 @@ authenticated command file (nonce).
   value round-trips at the DAW level, but panning doesn't change until switched back to Cartesian).
   The bake forces Cartesian mode (Coordinate System param 0 = 0) on each baked instance first.
 
+## 9b. Scene Reset (multi-scene compositions)
+
+**Problem:** a composition may hold several scenes; between them the tool must return to a neutral
+"receive" state before the next scene's tracking is set.
+
+**Concept:** a single `reset-scene` action, **tool-side only** (no Reaper writes):
+
+1. **Tracking reset** → `mode=none`, `anchor=null`, `offset=[0.5,0.5,0.5]`, `groupMembers=[]`.
+2. **World re-capture** (re-import) → each object's current DearVR position becomes its world path.
+3. **Listener reset** → the tool's displayed listener returns to center (the Listener track's Reaper
+   automation is NOT overwritten — the user re-authors it per scene).
+4. **Fresh snapshot** + cleared preview ghosts.
+
+**Command:** `reset-scene` (viewer → relay). **UI:** a "New Scene" button in the Listener panel.
+
+**Non-goals:** does not un-bake the previous scene's automation (that's the user's data, reverted
+via Reaper undo); does not control Reaper's transport/playhead (the tool reads it, never writes it).
+
 ---
 
 ## 10. Decisions Log
@@ -231,6 +249,8 @@ authenticated command file (nonce).
 | D29 | Coordinator VST         | JUCE VST holds tracking essentials (on/off, mode, anchor, offset X/Y/Z) as scalar params        | Config lives in the .rpp; can't be orphaned from the session               | Interview | 2026-12-17 |
 | D30 | Config authority        | VST authoritative for tracking config; viewer is a display/remote                                | Project is the record, tool is the renderer                                | Interview | 2026-12-17 |
 | D31 | Modes storage           | Per-object modes stay in the scene model for v1; ProjExtState/VST-chunk later                   | Minimal VST scope; modes are secondary and re-derivable                     | Interview | 2026-12-17 |
+| D33 | Scene reset             | `reset-scene` clears tracking + re-captures world + resets listener display, tool-side          | Multi-scene compositions need a neutral "receive" state                      | Interview | 2026-12-17 |
+| D34 | Scene reset scope       | Reset is tool-side only (no Reaper writes; no un-bake; no transport control)                    | Previous automation is the user's data; the tool never writes the playhead   | Interview | 2026-12-17 |
 
 ---
 
