@@ -281,6 +281,8 @@ materially reduce the first two risks.
 - Transport paused vs stationary object → bridge `transport` state distinguishes them.
 - Background/occluded browser tab → positions update in memory but rendering pauses; documented
   "keep the viewer visible" caveat (native window later removes this).
+- First position change after idle shows a slight one-frame lag (bridge ~10 Hz read + relay poll);
+  logged as an investigate/fix-later item (GitHub issue #10).
 
 ---
 
