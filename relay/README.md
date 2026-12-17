@@ -12,7 +12,8 @@ npm run mock-file         # 2nd terminal: fake bridge file output for testing
 npm run mock              # 2nd terminal: fake OSC positions (alternative transport)
 ```
 
-Open http://127.0.0.1:8001/ to see the smoke-test page.
+Open http://127.0.0.1:8001/ to see the 3D viewer (grid + origin, labeled markers, preset views,
+motion trails, hover readout, legend).
 
 ## Flags
 

@@ -2,54 +2,48 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>dearVR relay — smoke test</title>
-  <style>
-    body { font-family: ui-monospace, monospace; background: #111; color: #ddd; padding: 24px; }
-    h1 { font-size: 16px; }
-    #status { color: #0c0; margin: 8px 0; }
-    #out { white-space: pre; line-height: 1.5; }
-    .stale { color: #777; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>dearVR Object Monitor</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
 </head>
 <body>
-  <h1>dearVR Object Monitor — relay smoke test</h1>
-  <div id="status">connecting…</div>
-  <pre id="out"></pre>
-  <script>
-    const ws = new WebSocket('ws://' + location.host + '/ws');
-    const out = document.getElementById('out');
-    const status = document.getElementById('status');
-    const objs = {};
+  <div id="scene"></div>
 
-    function render() {
-      let s = '';
-      const ids = Object.keys(objs).sort();
-      for (const id of ids) {
-        const o = objs[id];
-        const cls = o.stale ? ' class="stale"' : '';
-        s += `<span${cls}>${o.label.padEnd(16)} x=${o.x.toFixed(3)} y=${o.y.toFixed(3)} z=${o.z.toFixed(3)}${o.stale ? '  (stale)' : ''}</span>\n`;
-      }
-      out.innerHTML = s || '(no objects yet)';
-    }
+  <header id="topbar">
+    <span class="title">dearVR Object Monitor</span>
+    <span id="status" class="badge">connecting…</span>
+    <span id="transport" class="badge hidden"></span>
+  </header>
 
-    ws.onopen = () => { status.textContent = 'connected'; status.style.color = '#0c0'; };
-    ws.onclose = () => { status.textContent = 'disconnected'; status.style.color = '#c00'; };
-    ws.onmessage = (e) => {
-      const m = JSON.parse(e.data);
-      if (m.type === 'snapshot') {
-        for (const id in m.objects) objs[id] = m.objects[id];
-        render();
-      } else if (m.type === 'update' && objs[m.id]) {
-        Object.assign(objs[m.id], m);
-        render();
-      } else if ((m.type === 'overrides' || m.type === 'object') && objs[m.id]) {
-        Object.assign(objs[m.id], m);
-        render();
-      } else if (m.type === 'bridge') {
-        status.textContent = m.online ? 'bridge online' : 'bridge offline';
-        status.style.color = m.online ? '#0c0' : '#c80';
-      }
-    };
-  </script>
+  <div id="presets">
+    <button data-preset="front">Front</button>
+    <button data-preset="top">Top</button>
+    <button data-preset="side">Side</button>
+    <button data-preset="iso">Iso</button>
+    <button data-preset="reset">Reset</button>
+  </div>
+
+  <div id="readout" class="hidden">
+    <div id="readout-label"></div>
+    <div id="readout-coords"></div>
+    <div id="readout-hint">normalized 0–1 (center = 0.5)</div>
+  </div>
+
+  <aside id="legend">
+    <h2>Objects</h2>
+    <ul id="legend-list"></ul>
+  </aside>
+
+  <div id="reconnect" class="overlay hidden">reconnecting…</div>
+
+  <script type="module" src="viewer.js"></script>
 </body>
 </html>

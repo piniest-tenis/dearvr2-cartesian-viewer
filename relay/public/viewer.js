@@ -1,0 +1,471 @@
+import * as THREE from 'three';
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+
+// ---------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------
+const RANGE = 6;          // world units from center (0.5 normalized) to edge
+const TRAIL_LEN = 140;    // trail history length
+const MARKER_R = 0.18;
+const STALE_COLOR = 0x5a6672;
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+const objects = new Map(); // id -> { id, mesh, labelEl, trail, color, history, stale, hidden }
+
+// ---------------------------------------------------------------------------
+// Renderer / scene / camera
+// ---------------------------------------------------------------------------
+const container = document.getElementById('scene');
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x10141a);
+
+const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 300);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(container.clientWidth, container.clientHeight);
+container.appendChild(renderer.domElement);
+
+const labelRenderer = new CSS2DRenderer();
+labelRenderer.setSize(container.clientWidth, container.clientHeight);
+labelRenderer.domElement.style.position = 'absolute';
+labelRenderer.domElement.style.top = '0';
+labelRenderer.domElement.style.pointerEvents = 'none';
+container.appendChild(labelRenderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+const dirLight = new THREE.DirectionalLight(0xffffff, 1.4);
+dirLight.position.set(6, 12, 6);
+scene.add(dirLight);
+
+// Grid (horizontal XZ plane) + axes + listener marker at origin
+scene.add(new THREE.GridHelper(RANGE * 2.4, 24, 0x335577, 0x1c2631));
+scene.add(new THREE.AxesHelper(1.4));
+
+function makeLabel(text, extraClass) {
+  const el = document.createElement('div');
+  el.className = 'object-label' + (extraClass ? ' ' + extraClass : '');
+  el.textContent = text;
+  return el;
+}
+
+const listener = new THREE.Mesh(
+  new THREE.SphereGeometry(0.13, 16, 12),
+  new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3, metalness: 0.1 })
+);
+scene.add(listener);
+
+const listenerCone = new THREE.Mesh(
+  new THREE.ConeGeometry(0.22, 0.55, 12),
+  new THREE.MeshStandardMaterial({ color: 0x9ec7ff, roughness: 0.4 })
+);
+listenerCone.rotation.x = -Math.PI / 2; // point +Z (front)
+listenerCone.position.z = 0.35;
+scene.add(listenerCone);
+
+const listenerLabel = new CSS2DObject(makeLabel('Listener'));
+listenerLabel.position.set(0, 0.45, 0);
+listener.add(listenerLabel);
+
+// ---------------------------------------------------------------------------
+// Coordinate mapping: normalized 0..1 (center 0.5) -> world (Y-up, X right, Z front)
+// ---------------------------------------------------------------------------
+function toWorld(x, y, z) {
+  return new THREE.Vector3((x - 0.5) * RANGE, (y - 0.5) * RANGE, (z - 0.5) * RANGE);
+}
+
+function normDistance(x, y, z) {
+  const dx = x - 0.5, dy = y - 0.5, dz = z - 0.5;
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// ---------------------------------------------------------------------------
+// Custom orbit: yaw (drag) + zoom (wheel); presets may set any pitch
+// ---------------------------------------------------------------------------
+const TARGET = new THREE.Vector3(0, 0, 0);
+const orbit = { theta: Math.PI / 4, phi: Math.PI / 3.2, radius: 18 };
+
+function updateCamera() {
+  const sinPhi = Math.sin(orbit.phi);
+  camera.position.set(
+    TARGET.x + orbit.radius * sinPhi * Math.sin(orbit.theta),
+    TARGET.y + orbit.radius * Math.cos(orbit.phi),
+    TARGET.z + orbit.radius * sinPhi * Math.cos(orbit.theta)
+  );
+  camera.lookAt(TARGET);
+}
+
+const PRESETS = {
+  front: { theta: 0, phi: Math.PI / 2, radius: 16 },
+  top: { theta: 0, phi: 0.02, radius: 22 },
+  side: { theta: Math.PI / 2, phi: Math.PI / 2, radius: 16 },
+  iso: { theta: Math.PI / 4, phi: Math.PI / 4, radius: 20 },
+  reset: { theta: Math.PI / 4, phi: Math.PI / 3.2, radius: 18 }
+};
+
+document.querySelectorAll('#presets button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const p = PRESETS[btn.dataset.preset];
+    if (p) { Object.assign(orbit, p); updateCamera(); }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Trails (fading line: object color -> black)
+// ---------------------------------------------------------------------------
+function makeTrail(color) {
+  const positions = new Float32Array(TRAIL_LEN * 3);
+  const colors = new Float32Array(TRAIL_LEN * 3);
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geometry.setDrawRange(0, 0);
+  const material = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.7 });
+  const line = new THREE.Line(geometry, material);
+  line.frustumCulled = false;
+  return { line, geometry, positions, colors, color };
+}
+
+function pushTrail(obj) {
+  const n = obj.history.length;
+  const { positions, colors, geometry, color } = obj.trail;
+  geometry.setDrawRange(0, n);
+  for (let i = 0; i < n; i++) {
+    const p = obj.history[i];
+    positions[i * 3] = p.x;
+    positions[i * 3 + 1] = p.y;
+    positions[i * 3 + 2] = p.z;
+    const t = n === 1 ? 1 : i / (n - 1); // 0 = oldest, 1 = newest
+    colors[i * 3] = color.r * t;
+    colors[i * 3 + 1] = color.g * t;
+    colors[i * 3 + 2] = color.b * t;
+  }
+  geometry.attributes.position.needsUpdate = true;
+  geometry.attributes.color.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------------------
+// Object management
+// ---------------------------------------------------------------------------
+function setStale(obj, stale) {
+  if (obj.stale === stale) return;
+  obj.stale = stale;
+  obj.mesh.material.color.set(stale ? STALE_COLOR : obj.color);
+  obj.mesh.material.transparent = true;
+  obj.mesh.material.opacity = stale ? 0.35 : 1;
+  obj.mesh.material.needsUpdate = true;
+  obj.labelEl.classList.toggle('stale-label', stale);
+}
+
+function addObject(id, data) {
+  const color = new THREE.Color(data.color || '#ffffff');
+  const world = toWorld(data.x, data.y, data.z);
+
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(MARKER_R, 24, 16),
+    new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.15 })
+  );
+  mesh.position.copy(world);
+  mesh.userData.id = id;
+
+  const labelEl = makeLabel(data.label || id);
+  const label = new CSS2DObject(labelEl);
+  label.position.set(0, MARKER_R + 0.25, 0);
+  mesh.add(label);
+
+  const trail = makeTrail(color);
+  const obj = { id, mesh, label, labelEl, trail, color, history: [world.clone()], stale: false, hidden: !!data.hidden };
+  mesh.visible = !obj.hidden;
+
+  scene.add(mesh);
+  scene.add(trail.line);
+  objects.set(id, obj);
+  setStale(obj, !!data.stale);
+  pushTrail(obj);
+  return obj;
+}
+
+function updateObject(id, x, y, z, stale) {
+  const obj = objects.get(id);
+  if (!obj) return;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+
+  obj.mesh.position.copy(toWorld(x, y, z));
+  obj.history.push(toWorld(x, y, z));
+  if (obj.history.length > TRAIL_LEN) obj.history.shift();
+  pushTrail(obj);
+  setStale(obj, !!stale);
+  updateLegendItem(obj, x, y, z);
+}
+
+function removeObject(id) {
+  const obj = objects.get(id);
+  if (!obj) return;
+  scene.remove(obj.mesh);
+  scene.remove(obj.trail.line);
+  obj.mesh.geometry.dispose();
+  obj.mesh.material.dispose();
+  obj.trail.geometry.dispose();
+  obj.trail.line.material.dispose();
+  objects.delete(id);
+  removeLegendItem(id);
+}
+
+// ---------------------------------------------------------------------------
+// Legend
+// ---------------------------------------------------------------------------
+const legendList = document.getElementById('legend-list');
+const legendItems = new Map(); // id -> { li, swatch, name, pos }
+
+function addLegendItem(id, data) {
+  const li = document.createElement('li');
+  const swatch = document.createElement('span');
+  swatch.className = 'swatch';
+  swatch.style.background = data.color || '#fff';
+  const name = document.createElement('span');
+  name.className = 'name';
+  name.textContent = data.label || id;
+  const pos = document.createElement('span');
+  pos.className = 'pos';
+  pos.textContent = '';
+  li.append(swatch, name, pos);
+  legendList.appendChild(li);
+  legendItems.set(id, { li, swatch, name, pos });
+}
+
+function updateLegendItem(obj, x, y, z) {
+  const it = legendItems.get(obj.id);
+  if (!it) return;
+  it.pos.textContent = `${x.toFixed(2)} ${y.toFixed(2)} ${z.toFixed(2)}`;
+  it.li.classList.toggle('legend-stale', obj.stale);
+}
+
+function removeLegendItem(id) {
+  const it = legendItems.get(id);
+  if (it) { it.li.remove(); legendItems.delete(id); }
+}
+
+// ---------------------------------------------------------------------------
+// Hover + readout
+// ---------------------------------------------------------------------------
+const readout = document.getElementById('readout');
+const readoutLabel = document.getElementById('readout-label');
+const readoutCoords = document.getElementById('readout-coords');
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let hovered = null;
+
+function setHover(obj) {
+  if (hovered === obj) return;
+  if (hovered) {
+    hovered.mesh.material.emissive.setHex(0x000000);
+    hovered.mesh.scale.setScalar(1);
+  }
+  hovered = obj;
+  if (obj) {
+    obj.mesh.material.emissive.setHex(0x335588);
+    obj.mesh.scale.setScalar(1.35);
+  }
+}
+
+function pickHover(clientX, clientY) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const meshes = [];
+  for (const o of objects.values()) if (o.mesh.visible) meshes.push(o.mesh);
+  const hits = raycaster.intersectObjects(meshes, false);
+  return hits.length ? objects.get(hits[0].object.userData.id) : null;
+}
+
+function updateReadout(obj) {
+  if (!obj) { readout.classList.add('hidden'); setHover(null); return; }
+  const p = obj.mesh.position;
+  const x = p.x / RANGE + 0.5;
+  const y = p.y / RANGE + 0.5;
+  const z = p.z / RANGE + 0.5;
+  readoutLabel.textContent = obj.labelEl.textContent;
+  readoutCoords.innerHTML =
+    `X&nbsp; ${x.toFixed(3)}<br>` +
+    `Y&nbsp; ${y.toFixed(3)}<br>` +
+    `Z&nbsp; ${z.toFixed(3)}<br>` +
+    `dist ${normDistance(x, y, z).toFixed(3)}`;
+  readout.classList.remove('hidden');
+}
+
+// ---------------------------------------------------------------------------
+// WebSocket
+// ---------------------------------------------------------------------------
+const statusEl = document.getElementById('status');
+const transportEl = document.getElementById('transport');
+const reconnectEl = document.getElementById('reconnect');
+let ws = null;
+let retryMs = 250;
+let hadConnection = false;
+
+function setStatus(state, text) {
+  statusEl.textContent = text;
+  statusEl.classList.toggle('ok', state === 'ok');
+  statusEl.classList.toggle('bad', state === 'bad');
+}
+
+function connect() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+  ws.onopen = () => {
+    retryMs = 250;
+    reconnectEl.classList.add('hidden');
+    setStatus('ok', 'connected');
+  };
+
+  ws.onmessage = (e) => {
+    let m;
+    try { m = JSON.parse(e.data); } catch (err) { return; }
+    if (m.type === 'snapshot') handleSnapshot(m);
+    else if (m.type === 'update') handleUpdate(m);
+    else if (m.type === 'object') handleObject(m);
+    else if (m.type === 'bridge') handleBridge(m);
+  };
+
+  ws.onclose = () => {
+    setStatus('bad', 'disconnected');
+    transportEl.classList.add('hidden');
+    reconnectEl.classList.remove('hidden');
+    scheduleReconnect();
+  };
+
+  ws.onerror = () => ws.close();
+}
+
+function scheduleReconnect() {
+  const delay = retryMs;
+  retryMs = Math.min(retryMs * 2, 8000);
+  setTimeout(connect, delay);
+}
+
+function handleSnapshot(m) {
+  const ids = new Set();
+  for (const [id, data] of Object.entries(m.objects || {})) {
+    ids.add(id);
+    let obj = objects.get(id);
+    if (!obj) {
+      obj = addObject(id, data);
+      addLegendItem(id, data);
+    } else {
+      if (data.color !== undefined) obj.color = new THREE.Color(data.color);
+      if (data.label !== undefined && obj.labelEl.textContent !== data.label) obj.labelEl.textContent = data.label;
+      obj.hidden = !!data.hidden;
+      obj.mesh.visible = !obj.hidden;
+    }
+    updateObject(id, data.x, data.y, data.z, data.stale);
+  }
+  for (const id of [...objects.keys()]) {
+    if (!ids.has(id)) removeObject(id);
+  }
+  handleBridge(m.bridge);
+}
+
+function handleUpdate(m) {
+  if (m && m.id) updateObject(m.id, m.x, m.y, m.z, m.stale);
+}
+
+function handleObject(m) {
+  if (!m || !m.id) return;
+  const obj = objects.get(m.id);
+  const it = legendItems.get(m.id);
+  if (m.label !== undefined) {
+    if (obj) obj.labelEl.textContent = m.label;
+    if (it) it.name.textContent = m.label;
+  }
+  if (m.color !== undefined) {
+    const c = new THREE.Color(m.color);
+    if (obj && !obj.stale) { obj.color = c; obj.mesh.material.color.set(c); obj.trail.color.copy(c); }
+    if (it) it.swatch.style.background = m.color;
+  }
+  if (m.hidden !== undefined && obj) {
+    obj.hidden = !!m.hidden;
+    obj.mesh.visible = !obj.hidden;
+  }
+}
+
+function handleBridge(b) {
+  if (!b) return;
+  if (b.online === false) {
+    setStatus('bad', 'bridge offline');
+  } else if (ws && ws.readyState === 1) {
+    setStatus('ok', 'connected');
+  }
+  if (b.transport !== undefined) {
+    transportEl.textContent = b.transport === 1 ? 'playing' : 'stopped';
+    transportEl.classList.remove('hidden');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Input: drag (yaw) + wheel (zoom) + hover
+// ---------------------------------------------------------------------------
+let dragging = false;
+let lastX = 0;
+let lastY = 0;
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  dragging = true;
+  lastX = e.clientX;
+  lastY = e.clientY;
+  renderer.domElement.setPointerCapture(e.pointerId);
+});
+
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (dragging) {
+    const dx = e.clientX - lastX;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    orbit.phi = Math.PI / 2; // snap-back to horizontal on manual drag
+    orbit.theta -= dx * 0.005;
+    updateCamera();
+    return;
+  }
+  const h = pickHover(e.clientX, e.clientY);
+  setHover(h);
+  updateReadout(h);
+});
+
+renderer.domElement.addEventListener('pointerup', (e) => {
+  dragging = false;
+  renderer.domElement.releasePointerCapture(e.pointerId);
+});
+
+renderer.domElement.addEventListener('pointerleave', () => {
+  if (!dragging) { setHover(null); updateReadout(null); }
+});
+
+renderer.domElement.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  orbit.radius *= e.deltaY > 0 ? 1.08 : 0.92;
+  orbit.radius = Math.max(3, Math.min(60, orbit.radius));
+  updateCamera();
+}, { passive: false });
+
+window.addEventListener('resize', () => {
+  camera.aspect = container.clientWidth / container.clientHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(container.clientWidth, container.clientHeight);
+  labelRenderer.setSize(container.clientWidth, container.clientHeight);
+});
+
+// ---------------------------------------------------------------------------
+// Loop
+// ---------------------------------------------------------------------------
+updateCamera();
+connect();
+
+function animate() {
+  requestAnimationFrame(animate);
+  renderer.render(scene, camera);
+  labelRenderer.render(scene, camera);
+}
+animate();

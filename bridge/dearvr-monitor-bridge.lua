@@ -25,7 +25,6 @@ end
 
 local FILE_DIR = temp_dir() .. "/dearvr-monitor"
 local FILE_PATH = FILE_DIR .. "/state.json"
-local TMP_PATH = FILE_DIR .. "/state.json.tmp"
 
 reaper.RecursiveCreateDirectory(FILE_DIR, 0)   -- once, not per tick
 
@@ -79,14 +78,12 @@ local function discover()
   return found
 end
 
------------------------------------------------------------------- write (atomic)
+------------------------------------------------------------------ write (direct; the relay tolerates a brief partial read)
 local function write_body(body)
-  local f = io.open(TMP_PATH, "w")
+  local f = io.open(FILE_PATH, "w")
   if not f then return end
   f:write(body)
   f:close()
-  pcall(os.remove, FILE_PATH)
-  os.rename(TMP_PATH, FILE_PATH)
 end
 
 ------------------------------------------------------------------ main loop

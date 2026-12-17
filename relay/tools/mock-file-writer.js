@@ -12,7 +12,6 @@ function arg(name, def) {
   return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : def;
 }
 const FILE = arg('--file', path.join(os.tmpdir(), 'dearvr-monitor', 'state.json'));
-const TMP = FILE + '.tmp';
 
 const ids = ['{Syd-guid-0001}', '{Doug-guid-0002}', '{Voice-guid-0003}'];
 const labels = { '{Syd-guid-0001}': 'Syd', '{Doug-guid-0002}': 'Doug', '{Voice-guid-0003}': 'Voice' };
@@ -33,9 +32,7 @@ function write() {
     alive: 1
   }));
   const data = { version: '0.1.0', transport: 1, objects };
-  fs.writeFileSync(TMP, JSON.stringify(data));
-  try { fs.unlinkSync(FILE); } catch (e) {}
-  fs.renameSync(TMP, FILE);
+  fs.writeFileSync(FILE, JSON.stringify(data));
 }
 
 function round(n) { return Math.round(n * 1e6) / 1e6; }
