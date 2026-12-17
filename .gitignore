@@ -1,0 +1,4 @@
+relay/node_modules/
+relay/config.json
+*.log
+_t*

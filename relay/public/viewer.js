@@ -69,21 +69,21 @@ function makeObjectLabel(name) {
 }
 
 const listener = new THREE.Mesh(
-  new THREE.SphereGeometry(0.13, 16, 12),
-  new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3, metalness: 0.1 })
+  new THREE.SphereGeometry(0.043, 12, 8),
+  new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true })
 );
 scene.add(listener);
 
 const listenerCone = new THREE.Mesh(
-  new THREE.ConeGeometry(0.22, 0.55, 12),
-  new THREE.MeshStandardMaterial({ color: 0x9ec7ff, roughness: 0.4 })
+  new THREE.ConeGeometry(0.073, 0.183, 10),
+  new THREE.MeshBasicMaterial({ color: 0x9ec7ff, wireframe: true })
 );
 listenerCone.rotation.x = -Math.PI / 2; // point +Z (front)
-listenerCone.position.z = 0.35;
+listenerCone.position.z = 0.117;
 scene.add(listenerCone);
 
 const listenerLabel = new CSS2DObject(makeLabel('Listener'));
-listenerLabel.position.set(0, 0.45, 0);
+listenerLabel.position.set(0, 0.15, 0);
 listener.add(listenerLabel);
 
 // ---------------------------------------------------------------------------
