@@ -47,9 +47,11 @@ end
 
 ------------------------------------------------------------------ discovery
 local instances = {}               -- { track, fx, id, label, json }
+local listener = nil               -- { track, fx, id, label } (the "Listener" marker track)
 
 local function discover()
   local found = {}
+  local found_listener = nil
   local n = reaper.CountTracks(0)
   for i = 0, n - 1 do
     local tr = reaper.GetTrack(0, i)
@@ -58,13 +60,19 @@ local function discover()
       local _, fxname = reaper.TrackFX_GetFXName(tr, fx, "")
       if fxname and fxname:lower():find("dearvr") then
         local _, label = reaper.GetTrackName(tr, "")
-        if label == "" then label = "[Track " .. (i + 1) .. "]" end
         local guid = reaper.GetTrackGUID(tr)
         local id = guid:gsub("[{}]", "")
-        found[#found + 1] = { track = tr, fx = fx, id = id, label = label }
+        if label and label:lower():find("listener") then
+          -- the listener marker track (excluded from the objects list)
+          found_listener = { track = tr, fx = fx, id = id, label = label }
+        else
+          if label == "" then label = "[Track " .. (i + 1) .. "]" end
+          found[#found + 1] = { track = tr, fx = fx, id = id, label = label }
+        end
       end
     end
   end
+  listener = found_listener
   -- disambiguate duplicate labels
   local counts, seen = {}, {}
   for _, inst in ipairs(found) do counts[inst.label] = (counts[inst.label] or 0) + 1 end
@@ -125,7 +133,16 @@ local function tick()
       parts[#parts + 1] = inst.json .. mode .. ',"x":' .. fmt(x) .. ',"y":' .. fmt(y) ..
         ',"z":' .. fmt(z) .. ',"width":' .. fmt(w) .. ',"alive":' .. alive .. '}'
     end
-    parts[#parts + 1] = ']}'
+    parts[#parts + 1] = ']'
+    if listener and reaper.ValidatePtr2(0, listener.track, "MediaTrack*") then
+      local lx = reaper.TrackFX_GetParamNormalized(listener.track, listener.fx, X_PARAM) or 0.5
+      local ly = reaper.TrackFX_GetParamNormalized(listener.track, listener.fx, Y_PARAM) or 0.5
+      local lz = reaper.TrackFX_GetParamNormalized(listener.track, listener.fx, Z_PARAM) or 0.5
+      parts[#parts + 1] = ',"listener":{"id":"' .. listener.id .. '","label":"' ..
+        json_escape(listener.label or "Listener") .. '","x":' .. fmt(lx) .. ',"y":' .. fmt(ly) ..
+        ',"z":' .. fmt(lz) .. '}'
+    end
+    parts[#parts + 1] = '}'
     local body = table.concat(parts)
 
     -- Write on change, or at least every HEARTBEAT_SEC so the relay knows we're alive.

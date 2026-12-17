@@ -95,7 +95,7 @@ function broadcastPreview() {
   const positions = {};
   for (const [id, o] of state.objects) positions[id] = { x: o.x, y: o.y, z: o.z };
   const preview = previewFromPositions(positions, listenerConfig);
-  broadcast({ type: 'preview', listener: listenerConfig, ...preview });
+  broadcast({ type: 'preview', listenerConfig: listenerConfig, ...preview });
 }
 
 // Capture each object's world path into the scene model once (first seen).
@@ -130,7 +130,7 @@ setInterval(() => {
 wss.on('connection', (ws) => {
   ws.__pending = new Map();
   clients.add(ws);
-  send(ws, { type: 'snapshot', listener: listenerConfig, ...state.snapshot() });
+  send(ws, { type: 'snapshot', listenerConfig: listenerConfig, ...state.snapshot() });
   log(`viewer connected (${clients.size} client(s))`);
 
   ws.on('message', (raw) => {

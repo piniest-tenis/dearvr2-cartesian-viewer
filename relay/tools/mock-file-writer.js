@@ -32,7 +32,12 @@ function write() {
     seq: seq++,
     alive: 1
   }));
-  const data = { version: '0.1.0', transport: 1, objects };
+  const data = {
+    version: '0.1.0',
+    transport: 1,
+    objects,
+    listener: { id: '{Listener-guid}', label: 'Listener', x: 0.5, y: 0.5, z: 0.5 }
+  };
   fs.writeFileSync(FILE, JSON.stringify(data));
 }
 

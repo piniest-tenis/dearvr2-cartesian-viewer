@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const log = require('./logger');
-const { sanitizeInt } = require('./util');
+const { sanitizeInt, sanitize } = require('./util');
 
 // Reads the JSON state file written by the Reaper bridge (atomic write: tmp + rename).
 // Feeds the same State that the OSC ingest uses, so the viewer is transport-agnostic.
@@ -50,6 +50,21 @@ class FileSource {
       if (obj && o.mode !== undefined) obj.mode = sanitizeInt(o.mode, 0);
       const ok = this.state.update(o.id, o.x, o.y, o.z, o.seq, o.alive === undefined ? 1 : sanitizeInt(o.alive, 1), o.width);
       if (ok) changed.push(o.id);
+    }
+
+    // Listener marker track (optional; a DearVR instance on a "Listener"-named track).
+    if (data.listener && typeof data.listener === 'object') {
+      const l = data.listener;
+      const sx = sanitize(l.x, 0, 1), sy = sanitize(l.y, 0, 1), sz = sanitize(l.z, 0, 1);
+      this.state.listener = {
+        id: l.id || null,
+        label: l.label || 'Listener',
+        x: sx === null ? 0.5 : sx,
+        y: sy === null ? 0.5 : sy,
+        z: sz === null ? 0.5 : sz
+      };
+    } else {
+      this.state.listener = null;
     }
 
     // Objects no longer in the file -> mark stale.

@@ -307,7 +307,7 @@ function removeGhost(id) {
 }
 
 function updateGhosts(preview) {
-  const active = preview.listener && preview.listener.mode && preview.listener.mode !== 'none';
+  const active = preview.listenerConfig && preview.listenerConfig.mode && preview.listenerConfig.mode !== 'none';
   for (const id of [...ghosts.keys()]) {
     if (!active || !preview.objects || !(id in preview.objects)) removeGhost(id);
   }
@@ -549,10 +549,13 @@ function handleSnapshot(m) {
   for (const id of [...objects.keys()]) {
     if (!ids.has(id)) removeObject(id);
   }
-  if (m.listener) {
-    listenerConfig = m.listener;
+  if (m.listenerConfig) {
+    listenerConfig = m.listenerConfig;
     syncListenerControls();
-    populateAnchorSelect(m.listener.anchor);
+    populateAnchorSelect(m.listenerConfig.anchor);
+  }
+  if (m.listener && Number.isFinite(m.listener.x)) {
+    listener.position.copy(toWorld(m.listener.x, m.listener.y, m.listener.z));
   }
   handleBridge(m.bridge);
 }
@@ -594,7 +597,7 @@ function handleBridge(b) {
 }
 
 function handlePreview(m) {
-  if (m.listener) listenerConfig = m.listener;
+  if (m.listenerConfig) listenerConfig = m.listenerConfig;
   updateGhosts(m);
 }
 
