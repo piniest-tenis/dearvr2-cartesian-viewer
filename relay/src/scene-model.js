@@ -6,30 +6,34 @@ const log = require('./logger');
 
 // ---------------------------------------------------------------------------
 // Scene model: the persistent world-space source of truth for scene
-// coordination (spec-scene-coordination.md §6). Stores per-object status,
-// authored world paths (for fixed objects), listener-local offsets (for
-// tracked-single objects), and drift fingerprints. Reaper automation is the
-// OUTPUT; this model is the INPUT that re-bakes are computed from (so
-// re-baking never accumulates listener transforms).
+// coordination (spec-scene-coordination.md §6). Each object carries a
+// time-stamped STATUS TIMELINE — an ordered list of segments:
 //
-// Per-project persistence: one JSON file per project (--scene flag).
+//   { t, status: 'fixed'|'dynamic'|'tracked-single', world: [{t,x,y,z}], offset: {x,y,z} }
+//
+//   - fixed           : world-space motion is the source of truth (bake = R⁻¹·(world − P))
+//   - dynamic         : dearVR automation is the source of truth (untouched)
+//   - tracked-single  : locked to the listener at a captured offset (bake = constant)
+//
+// Status changes are authored at the playhead: "track" captures the object's
+// current listener-relative position as the offset; "fixed" captures its dearVR
+// envelope as the world path; the next status change is the "break". The bake
+// composes the segments into one continuous dearVR envelope.
+
+const MODES = ['fixed', 'dynamic', 'tracked-single'];
+const CENTER = { x: 0.5, y: 0.5, z: 0.5 };
 
 const DEFAULT_MODEL = {
-  version: 2,
+  version: 3,
   project: { fingerprint: null, trackGuids: [] },
-  listener: {},       // reserved (the listener path is authored on the Listener track in Reaper)
-  objects: {},        // stableId -> { label, mode, world: [{t,x,y,z}...], offset: {x,y,z} }
-  fingerprints: {}    // stableId -> envelope hash (drift detection)
+  listener: {},
+  objects: {},       // stableId -> { label, segments: [{t, status, world, offset}] }
+  fingerprints: {}
 };
-
-// Per-object status: fixed (world-pinned) / dynamic (authored, free) / tracked-single (bound to listener).
-const MODES = ['fixed', 'dynamic', 'tracked-single'];
-
-const CENTER = { x: 0.5, y: 0.5, z: 0.5 };
 
 function cloneDefault() {
   return {
-    version: 2,
+    version: 3,
     project: { fingerprint: null, trackGuids: [] },
     listener: {},
     objects: {},
@@ -41,6 +45,42 @@ function sanitizeOffset(offset) {
   const o = (offset && typeof offset === 'object') ? offset : {};
   const clamp = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.5);
   return { x: clamp(o.x), y: clamp(o.y), z: clamp(o.z) };
+}
+
+function sanitizeWorld(points) {
+  if (!Array.isArray(points)) return [];
+  return points
+    .filter((p) => p && Number.isFinite(p.t) && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z))
+    .map((p) => ({ t: p.t, x: p.x, y: p.y, z: p.z }))
+    .sort((a, b) => a.t - b.t);
+}
+
+// Migrate an object from the v2 shape ({mode, world, offset}) to the v3
+// timeline shape. Returns a normalized object.
+function normalizeObject(o) {
+  if (o && Array.isArray(o.segments)) {
+    return {
+      label: o.label || '',
+      segments: o.segments
+        .map((s) => ({
+          t: Number.isFinite(s.t) ? s.t : 0,
+          status: MODES.includes(s.status) ? s.status : 'dynamic',
+          world: sanitizeWorld(s.world),
+          offset: sanitizeOffset(s.offset)
+        }))
+        .sort((a, b) => a.t - b.t)
+    };
+  }
+  // legacy v2
+  return {
+    label: o ? (o.label || '') : '',
+    segments: [{
+      t: 0,
+      status: MODES.includes(o && o.mode) ? o.mode : 'dynamic',
+      world: sanitizeWorld(o && o.world),
+      offset: sanitizeOffset(o && o.offset)
+    }]
+  };
 }
 
 class SceneModel {
@@ -56,12 +96,7 @@ class SceneModel {
         const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
         const objects = {};
         for (const [id, o] of Object.entries(raw.objects || {})) {
-          objects[id] = {
-            label: o.label || id,
-            mode: MODES.includes(o.mode) ? o.mode : 'fixed',
-            world: Array.isArray(o.world) ? o.world : [],
-            offset: sanitizeOffset(o.offset)
-          };
+          objects[id] = normalizeObject(o);
         }
         this.data = {
           ...cloneDefault(),
@@ -95,38 +130,72 @@ class SceneModel {
   // ---- objects ----
   ensureObject(id, label) {
     if (!this.data.objects[id]) {
-      this.data.objects[id] = { label: label || id, mode: 'fixed', world: [], offset: { ...CENTER } };
+      this.data.objects[id] = {
+        label: label || id,
+        segments: [{ t: 0, status: 'dynamic', world: [], offset: { ...CENTER } }]
+      };
     } else if (label !== undefined && !this.data.objects[id].label) {
       this.data.objects[id].label = label;
     }
     return this.data.objects[id];
   }
 
-  setObjectMode(id, mode) {
-    if (!MODES.includes(mode)) throw new Error(`invalid mode: ${mode}`);
-    this.ensureObject(id).mode = mode;
+  // Add (or replace, at the same time) a status segment.
+  addSegment(id, t, status, world, offset) {
+    const obj = this.ensureObject(id);
+    const seg = {
+      t: Number.isFinite(t) ? t : 0,
+      status: MODES.includes(status) ? status : 'dynamic',
+      world: sanitizeWorld(world),
+      offset: sanitizeOffset(offset)
+    };
+    const i = obj.segments.findIndex((s) => Math.abs(s.t - seg.t) < 1e-6);
+    if (i >= 0) obj.segments[i] = seg; else obj.segments.push(seg);
+    obj.segments.sort((a, b) => a.t - b.t);
+    return seg;
   }
 
-  getObjectMode(id) {
-    return this.data.objects[id] ? this.data.objects[id].mode : 'fixed';
+  getSegments(id) {
+    return this.data.objects[id] ? this.data.objects[id].segments : [];
   }
 
-  setObjectOffset(id, offset) {
-    this.ensureObject(id).offset = sanitizeOffset(offset);
+  // The segment active at time t (the last segment whose t <= t).
+  segmentAt(id, t) {
+    const segs = this.getSegments(id);
+    let active = null;
+    for (const s of segs) {
+      if (s.t <= t) active = s; else break;
+    }
+    return active;
   }
 
-  getObjectOffset(id) {
-    const o = this.data.objects[id];
-    return o && o.offset ? { ...o.offset } : { ...CENTER };
+  // Resolve the object's status/world/offset at time t.
+  resolve(id, t) {
+    const s = this.segmentAt(id, t);
+    if (!s) return { status: 'dynamic', world: [], offset: { ...CENTER } };
+    return { status: s.status, world: s.world || [], offset: s.offset || { ...CENTER } };
   }
 
-  // points: [{t, x, y, z}...] (sparse keyframes, ascending time)
-  setObjectWorld(id, points) {
-    this.ensureObject(id).world = (points || []).map((p) => ({ t: p.t, x: p.x, y: p.y, z: p.z }));
+  // Replace the object's entire timeline (normalized).
+  setSegments(id, segments) {
+    const obj = this.ensureObject(id);
+    obj.segments = (segments || []).map((s) => ({
+      t: Number.isFinite(s.t) ? s.t : 0,
+      status: MODES.includes(s.status) ? s.status : 'dynamic',
+      world: sanitizeWorld(s.world),
+      offset: sanitizeOffset(s.offset)
+    })).sort((a, b) => a.t - b.t);
+    if (obj.segments.length === 0) {
+      obj.segments = [{ t: 0, status: 'dynamic', world: [], offset: { ...CENTER } }];
+    }
+    return obj.segments;
   }
 
-  getObjectWorld(id) {
-    return this.data.objects[id] ? this.data.objects[id].world : [];
+  // Update the offset of the segment active at time t.
+  updateSegmentOffset(id, t, offset) {
+    const seg = this.segmentAt(id, t);
+    if (seg) seg.offset = sanitizeOffset(offset);
+    return seg;
   }
 
   // ---- fingerprints (drift detection) ----

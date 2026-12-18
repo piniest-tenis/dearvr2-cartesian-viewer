@@ -61,6 +61,17 @@ class FileSource {
         const s = sanitizeInt(o.speaking, 0);
         if (sp.speaking !== s) { sp.speaking = s; if (!ok) changed.push(o.id); }
       }
+      // Full dearVR envelope (for "fixed" world-path capture).
+      if (sp && Array.isArray(o.path)) {
+        const p = [];
+        for (const k of o.path) {
+          if (!k || !Number.isFinite(k.t)) continue;
+          const px = sanitize(k.x, 0, 1), py = sanitize(k.y, 0, 1), pz = sanitize(k.z, 0, 1);
+          if (px === null || py === null || pz === null) continue;
+          p.push({ t: k.t, x: px, y: py, z: pz });
+        }
+        sp.path = p.length ? p : null;
+      }
     }
 
     // Listener marker track (optional; a DearVR instance on a "Listener"-named track).

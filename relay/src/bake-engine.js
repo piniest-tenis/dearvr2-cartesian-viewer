@@ -147,63 +147,71 @@ function bake(sceneModel, listenerPath, tolerance, startTime) {
 }
 
 function bakeObject(id, obj, listenerPath, tol, startTime) {
-  const mode = obj.mode || 'fixed';
   const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
-
-  // dynamic: authored automation is left untouched.
-  if (mode === 'dynamic') return { id, mode, points: [] };
-
-  // tracked-single: bound to the listener at a listener-local offset.
-  // dearVR is already listener-relative, so its automation is a constant = offset.
-  if (mode === 'tracked-single') {
-    const off = obj.offset || { x: 0.5, y: 0.5, z: 0.5 };
-    if (!isFiniteVec([off.x, off.y, off.z])) return { id, mode, points: [] };
-    const t0 = st !== null ? st : ((listenerPath && listenerPath.length) ? listenerPath[0].t : 0);
-    return { id, mode, points: [{ t: t0, x: off.x, y: off.y, z: off.z }] };
-  }
-
-  // fixed (default): world-pinned.
-  const world = obj.world || [];
-  if (world.length === 0) return { id, mode, points: [] };
-
-  // No listener motion -> identity transform (dearVR = world).
-  if (!listenerPath || listenerPath.length === 0) {
-    let pts = world.map((k) => ({ t: k.t, x: k.x, y: k.y, z: k.z }));
-    if (st !== null) {
-      pts = pts.filter((k) => k.t >= st - 1e-9);
-      if (pts.length === 0) {
-        const w = samplePath(world, st);
-        if (w) pts = [{ t: st, x: w.x, y: w.y, z: w.z }];
-      }
-    }
-    return { id, mode, points: pts };
-  }
-
-  // Unified time grid: world keyframes + listener-path keyframes (>= startTime).
-  const times = new Set();
-  world.forEach((k) => { if (st === null || k.t >= st - 1e-9) times.add(k.t); });
-  listenerPath.forEach((k) => times.add(k.t));
-  const grid = [...times].sort((a, b) => a - b);
-
-  let lastFacing = null;
+  const segments = (obj && obj.segments ? obj.segments : []).slice().sort((a, b) => a.t - b.t);
   const raw = [];
-  for (const t of grid) {
-    const wp = samplePath(world, t);
-    if (!wp) continue;
-    const w = [wp.x, wp.y, wp.z];
-    if (!isFiniteVec(w)) continue;
-    const lp = samplePath(listenerPath, t);
-    if (!lp) continue;
-    const P = [lp.x, lp.y, lp.z];
-    if (!isFiniteVec(P)) continue;
-    const frame = velocityFacing(listenerPath, t, lastFacing) || frameFromForward([0, 0, 1]);
-    lastFacing = frame;
-    const dearVR = toListener(frame, P, w);
-    if (!isFiniteVec(dearVR)) continue;
-    raw.push({ t, x: dearVR[0], y: dearVR[1], z: dearVR[2] });
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const segStart = st !== null ? Math.max(seg.t, st) : seg.t;
+    const segEnd = (i + 1 < segments.length) ? segments[i + 1].t : Infinity;
+    if (segEnd <= segStart) continue;
+
+    if (seg.status === 'dynamic') continue; // authored automation left untouched
+
+    if (seg.status === 'tracked-single') {
+      const off = seg.offset || { x: 0.5, y: 0.5, z: 0.5 };
+      if (!isFiniteVec([off.x, off.y, off.z])) continue;
+      raw.push({ t: segStart, x: off.x, y: off.y, z: off.z });
+      continue;
+    }
+
+    // fixed: world motion is the source of truth.
+    const world = seg.world || [];
+    if (world.length === 0) continue;
+
+    if (!listenerPath || listenerPath.length === 0) {
+      // identity transform (no listener motion): dearVR = world.
+      const w0 = samplePath(world, segStart);
+      if (w0) raw.push({ t: segStart, x: w0.x, y: w0.y, z: w0.z });
+      for (const k of world) {
+        if (k.t > segStart && (segEnd === Infinity || k.t < segEnd)) raw.push({ t: k.t, x: k.x, y: k.y, z: k.z });
+      }
+      if (segEnd !== Infinity) {
+        const we = samplePath(world, segEnd);
+        if (we) raw.push({ t: segEnd, x: we.x, y: we.y, z: we.z });
+      }
+      continue;
+    }
+
+    // Time grid within [segStart, segEnd]: boundaries + world + listener keyframes.
+    const times = new Set();
+    times.add(segStart);
+    if (segEnd !== Infinity) times.add(segEnd);
+    world.forEach((k) => { if (k.t >= segStart - 1e-9 && (segEnd === Infinity || k.t <= segEnd + 1e-9)) times.add(k.t); });
+    listenerPath.forEach((k) => { if (k.t >= segStart - 1e-9 && (segEnd === Infinity || k.t <= segEnd + 1e-9)) times.add(k.t); });
+    const grid = [...times].sort((a, b) => a - b);
+
+    let lastFacing = null;
+    for (const t of grid) {
+      const wp = samplePath(world, t);
+      if (!wp) continue;
+      const w = [wp.x, wp.y, wp.z];
+      if (!isFiniteVec(w)) continue;
+      const lp = samplePath(listenerPath, t);
+      if (!lp) continue;
+      const P = [lp.x, lp.y, lp.z];
+      if (!isFiniteVec(P)) continue;
+      const frame = velocityFacing(listenerPath, t, lastFacing) || frameFromForward([0, 0, 1]);
+      lastFacing = frame;
+      const dearVR = toListener(frame, P, w);
+      if (!isFiniteVec(dearVR)) continue;
+      raw.push({ t, x: dearVR[0], y: dearVR[1], z: dearVR[2] });
+    }
   }
 
-  return { id, mode, points: decimate(raw, tol) };
+  const lastStatus = segments.length ? segments[segments.length - 1].status : 'dynamic';
+  return { id, mode: lastStatus, points: decimate(raw, tol) };
 }
 
 // ---------------------------------------------------------------------------
@@ -221,13 +229,12 @@ function worldPositions(sceneModel, positions, listenerPath, listenerPos, playhe
 
   const objects = {};
   for (const [id, o] of Object.entries(positions || {})) {
-    const obj = sceneModel.data.objects[id];
-    const mode = obj ? obj.mode : 'fixed';
-    if (mode === 'fixed') {
-      const world = (obj && obj.world && obj.world.length) ? obj.world[0] : null;
-      objects[id] = world ? { x: world.x, y: world.y, z: world.z } : { x: o.x, y: o.y, z: o.z };
-    } else if (mode === 'tracked-single') {
-      const off = obj.offset || { x: 0.5, y: 0.5, z: 0.5 };
+    const r = sceneModel.resolve(id, t);
+    if (r.status === 'fixed') {
+      const w = samplePath(r.world, t);
+      objects[id] = w ? { x: w.x, y: w.y, z: w.z } : { x: o.x, y: o.y, z: o.z };
+    } else if (r.status === 'tracked-single') {
+      const off = r.offset || { x: 0.5, y: 0.5, z: 0.5 };
       if (P) {
         const w = listenerToWorld(frame, P, [off.x - 0.5, off.y - 0.5, off.z - 0.5]);
         objects[id] = { x: w[0], y: w[1], z: w[2] };

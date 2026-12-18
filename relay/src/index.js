@@ -105,53 +105,42 @@ function broadcastPreview() {
   });
 }
 
-// Capture each FIXED object's world position once (first seen). Prevents re-bake
-// accumulation (D12): world positions are never re-derived from baked output.
-function syncSceneModelFromState() {
-  for (const [id, o] of state.objects) {
-    const obj = sceneModel.ensureObject(id, o.label);
-    if (obj.mode === 'fixed' && (!obj.world || obj.world.length === 0)) {
-      sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
-    }
-  }
-}
-
 // Detect drift: a FIXED object's captured world position differs from its current
 // position (the user hand-edited automation since the last capture).
 function detectDrift() {
   const drift = [];
+  const t = state.bridge.playhead || 0;
   for (const [id, o] of state.objects) {
-    const obj = sceneModel.data.objects[id];
-    if (!obj || obj.mode !== 'fixed') continue;
-    const world = sceneModel.getObjectWorld(id);
-    if (world && world.length) {
-      const w = world[0];
-      const dx = w.x - o.x, dy = w.y - o.y, dz = w.z - o.z;
-      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      if (d > 0.001) {
-        drift.push({ id, label: o.label, from: { x: w.x, y: w.y, z: w.z }, to: { x: o.x, y: o.y, z: o.z }, distance: d });
-      }
+    const r = sceneModel.resolve(id, t);
+    if (r.status !== 'fixed' || !r.world || r.world.length === 0) continue;
+    const w = r.world[0];
+    const dx = w.x - o.x, dy = w.y - o.y, dz = w.z - o.z;
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (d > 0.001) {
+      drift.push({ id, label: o.label, from: { x: w.x, y: w.y, z: w.z }, to: { x: o.x, y: o.y, z: o.z }, distance: d });
     }
   }
   return drift;
 }
 
-// State snapshot enriched with per-object coordination status + offset.
+// State snapshot enriched with the per-object status + offset active at the playhead.
 function sceneSnapshot() {
   const snap = state.snapshot();
+  const t = state.bridge.playhead || 0;
   for (const [id, o] of Object.entries(snap.objects)) {
-    const obj = sceneModel.data.objects[id];
-    o.status = obj ? obj.mode : 'fixed';
-    o.offset = sceneModel.getObjectOffset(id);
+    const r = sceneModel.resolve(id, t);
+    o.status = r.status;
+    o.offset = r.offset;
   }
   return snap;
 }
 
-// Build the full scene config (per-object status + offset) as a plain object.
+// Build the full scene config (per-object status timeline) as a plain object.
 function buildSceneConfig() {
   const cfg = {};
   for (const [id] of state.objects) {
-    cfg[id] = { status: sceneModel.getObjectMode(id), offset: sceneModel.getObjectOffset(id) };
+    const obj = sceneModel.data.objects[id];
+    cfg[id] = obj ? { segments: obj.segments } : { segments: [{ t: 0, status: 'dynamic' }] };
   }
   return cfg;
 }
@@ -161,20 +150,14 @@ function syncSceneConfigToVst() {
   commandChannel.send('set-scene-config', { json: JSON.stringify(buildSceneConfig()) });
 }
 
-// Apply a config read back from the VST (cold-start source of truth). Only for
-// live objects; fixed objects capture their world position on first apply.
+// Apply a config read back from the VST (cold-start source of truth).
 function applySceneConfig(cfg) {
   for (const [id, c] of Object.entries(cfg || {})) {
     if (!state.objects.has(id) || !c || typeof c !== 'object') continue;
-    if (['fixed', 'dynamic', 'tracked-single'].includes(c.status)) {
-      sceneModel.setObjectMode(id, c.status);
-    }
-    if (c.offset && typeof c.offset === 'object') {
-      sceneModel.setObjectOffset(id, c.offset);
-    }
-    if (sceneModel.getObjectMode(id) === 'fixed' && sceneModel.getObjectWorld(id).length === 0) {
-      const o = state.objects.get(id);
-      if (o) sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
+    if (Array.isArray(c.segments) && c.segments.length) {
+      sceneModel.setSegments(id, c.segments);
+    } else if (c.status) {
+      sceneModel.setSegments(id, [{ t: 0, status: c.status, world: [], offset: c.offset }]);
     }
   }
 }
@@ -221,26 +204,34 @@ wss.on('connection', (ws) => {
     } else if (msg.type === 'set-object-status') {
       const ids = Array.isArray(msg.ids) ? msg.ids : [];
       const status = msg.status;
+      const t = state.bridge.playhead || 0;
       for (const id of ids) {
-        if (!state.objects.has(id)) continue;
-        sceneModel.setObjectMode(id, status);
-        // Pinning as fixed captures its current position as the world position.
+        const o = state.objects.get(id);
+        if (!o) continue;
         if (status === 'fixed') {
-          const o = state.objects.get(id);
-          const world = sceneModel.getObjectWorld(id);
-          if (!world || world.length === 0) sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
+          // Capture the object's dearVR envelope as its world path (listener-at-origin).
+          const world = (o.path && o.path.length) ? o.path : [{ t: 0, x: o.x, y: o.y, z: o.z }];
+          sceneModel.addSegment(id, t, 'fixed', world, null);
+        } else if (status === 'tracked-single') {
+          // Capture the current listener-relative position as the offset.
+          sceneModel.addSegment(id, t, 'tracked-single', null, { x: o.x, y: o.y, z: o.z });
+        } else {
+          sceneModel.addSegment(id, t, 'dynamic', null, null);
         }
       }
       sceneModel.save();
       syncSceneConfigToVst();
-      broadcast({ type: 'object-status', ids, status });
+      const offsets = {};
+      for (const id of ids) offsets[id] = sceneModel.resolve(id, t).offset;
+      broadcast({ type: 'object-status', ids, status, offsets });
       broadcastPreview();
     } else if (msg.type === 'set-object-offset') {
       if (msg.id && state.objects.has(msg.id) && msg.offset && typeof msg.offset === 'object') {
-        sceneModel.setObjectOffset(msg.id, msg.offset);
+        const t = state.bridge.playhead || 0;
+        sceneModel.updateSegmentOffset(msg.id, t, msg.offset);
         sceneModel.save();
         syncSceneConfigToVst();
-        broadcast({ type: 'object-offset', id: msg.id, offset: sceneModel.getObjectOffset(msg.id) });
+        broadcast({ type: 'object-offset', id: msg.id, offset: sceneModel.resolve(msg.id, t).offset });
         broadcastPreview();
       }
     } else if (msg.type === 'apply') {
@@ -249,7 +240,6 @@ wss.on('connection', (ws) => {
         log(`apply: drift detected on ${drift.length} object(s)`);
         broadcast({ type: 'drift', objects: drift });
       }
-      syncSceneModelFromState();
       const listenerPath = state.listener && state.listener.path && state.listener.path.length
         ? state.listener.path
         : (state.listener ? [{ t: 0, x: state.listener.x, y: state.listener.y, z: state.listener.z }] : null);
@@ -263,21 +253,22 @@ wss.on('connection', (ws) => {
       log(`apply: ${Object.keys(objects).length} object(s) -> command #${cmd.commandId}`);
       broadcast({ type: 'bake-status', commandId: cmd.commandId, objectCount: Object.keys(objects).length });
     } else if (msg.type === 're-import') {
+      // Re-capture the world path for the fixed segment active at the playhead.
+      const t = state.bridge.playhead || 0;
       for (const [id, o] of state.objects) {
-        const obj = sceneModel.data.objects[id];
-        if (obj && obj.mode === 'fixed') {
-          sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
+        const r = sceneModel.resolve(id, t);
+        if (r.status === 'fixed') {
+          const world = (o.path && o.path.length) ? o.path : [{ t: 0, x: o.x, y: o.y, z: o.z }];
+          sceneModel.addSegment(id, t, 'fixed', world, null);
         }
       }
       sceneModel.save();
       broadcast({ type: 're-imported', objectCount: state.objects.size });
     } else if (msg.type === 'reset-scene') {
       // Return to a neutral "receive" state for the next scene (D33/D34).
-      for (const [id, o] of state.objects) {
-        sceneModel.ensureObject(id, o.label);
-        sceneModel.setObjectMode(id, 'fixed');
-        sceneModel.setObjectOffset(id, { x: 0.5, y: 0.5, z: 0.5 });
-        sceneModel.setObjectWorld(id, [{ t: 0, x: o.x, y: o.y, z: o.z }]);
+      const t = state.bridge.playhead || 0;
+      for (const [id] of state.objects) {
+        sceneModel.setSegments(id, [{ t, status: 'dynamic', world: [], offset: { x: 0.5, y: 0.5, z: 0.5 } }]);
       }
       sceneModel.save();
       syncSceneConfigToVst();

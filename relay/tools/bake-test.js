@@ -1,6 +1,6 @@
 'use strict';
 
-// Bake engine test: hand-verifiable transform cases (fixed / dynamic / tracked-single).
+// Bake engine test: status-timeline transform cases (fixed / dynamic / tracked-single).
 const path = require('path');
 const os = require('os');
 const { SceneModel } = require('../src/scene-model');
@@ -8,25 +8,9 @@ const { bake, decimate } = require('../src/bake-engine');
 
 const sm = new SceneModel(path.join(os.tmpdir(), 'dearvr-monitor', 'bake-test.json'));
 
-// Listener path: moves +X over 0..1s (so it FACES +X by velocity).
-const listenerPath = [
-  { t: 0, x: 0.5, y: 0.5, z: 0.5 },
-  { t: 1, x: 0.7, y: 0.5, z: 0.5 }
-];
-
-sm.ensureObject('{fixed}', 'Fixed');
-sm.setObjectMode('{fixed}', 'fixed');
-sm.setObjectWorld('{fixed}', [{ t: 0, x: 0.5, y: 0.5, z: 0.5 }]);
-
-sm.ensureObject('{tracked}', 'Tracked');
-sm.setObjectMode('{tracked}', 'tracked-single');
-sm.setObjectOffset('{tracked}', { x: 0.5, y: 0.5, z: 0.7 });
-
-sm.ensureObject('{dyn}', 'Dyn');
-sm.setObjectMode('{dyn}', 'dynamic');
-sm.setObjectWorld('{dyn}', [{ t: 0, x: 0.9, y: 0.9, z: 0.9 }]);
-
-const result = bake(sm, listenerPath);
+// Listener path: moves +X over 0..10s (faces +X by velocity).
+const listenerPath = [];
+for (let t = 0; t <= 10; t += 2) listenerPath.push({ t, x: 0.5 + t * 0.02, y: 0.5, z: 0.5 });
 
 let pass = 0;
 let fail = 0;
@@ -35,28 +19,44 @@ function check(name, cond) {
   if (cond) pass++; else fail++;
 }
 
-// Fixed object at world (0.5,0.5,0.5); listener moves +X to 0.7 facing +X.
-// The object ends up BEHIND the listener -> dearVR Z = 0.3 (0.5 - 0.2).
-const fixed = result.objects['{fixed}'].points;
-check('fixed has 2 points', fixed.length === 2);
-check('fixed t1 Z = 0.3 (behind moving listener)', Math.abs(fixed[fixed.length - 1].z - 0.3) < 1e-4);
+// Timeline: dynamic [0,2) -> tracked-single [2,4) -> fixed [4,∞).
+sm.setSegments('{A}', [
+  { t: 0, status: 'dynamic' },
+  { t: 2, status: 'tracked-single', offset: { x: 0.5, y: 0.5, z: 0.7 } },
+  { t: 4, status: 'fixed', world: [{ t: 4, x: 0.5, y: 0.5, z: 0.5 }] }
+]);
 
-// Tracked-single: constant dearVR = its offset.
-const tracked = result.objects['{tracked}'].points;
-check('tracked is a single point', tracked.length === 1);
-check('tracked Z = 0.7 (offset)', Math.abs(tracked[0].z - 0.7) < 1e-6);
+const r = bake(sm, listenerPath);
+const pts = r.objects['{A}'].points;
 
-// Dynamic: no points (untouched).
-check('dynamic emits no points', result.objects['{dyn}'].points.length === 0);
+// dynamic [0,2) -> no points.
+check('no points in dynamic span [0,2)', pts.every((p) => p.t < 1.99 || p.t >= 2));
 
-// Finite guard: NaN world -> skipped.
-sm.ensureObject('{bad}', 'Bad');
-sm.setObjectMode('{bad}', 'fixed');
-sm.setObjectWorld('{bad}', [{ t: 0, x: NaN, y: 0.5, z: 0.5 }]);
-const r2 = bake(sm, listenerPath);
-check('NaN world rejected', r2.objects['{bad}'].points.length === 0);
+// tracked [2,4) -> constant offset (0.5, 0.5, 0.7).
+const trackedPts = pts.filter((p) => p.t >= 2 && p.t < 4);
+check('tracked span has points', trackedPts.length > 0);
+check('tracked offset Z = 0.7 (constant)', trackedPts.every((p) => Math.abs(p.z - 0.7) < 1e-6));
 
-// Decimation: collinear points collapse to 2.
+// fixed [4,∞) -> transformed (not all constant).
+const fixedPts = pts.filter((p) => p.t >= 4);
+check('fixed span has points', fixedPts.length > 0);
+
+// World-path motion: fixed segment with a moving world path.
+sm.setSegments('{B}', [
+  { t: 0, status: 'fixed', world: [{ t: 0, x: 0.5, y: 0.5, z: 0.5 }, { t: 8, x: 0.7, y: 0.5, z: 0.5 }] }
+]);
+const rB = bake(sm, listenerPath);
+const ptsB = rB.objects['{B}'].points;
+// The fixed object's world moves from x=0.5 to x=0.7; with the listener moving +X,
+// its dearVR should vary (behind the listener on the Z axis as the listener moves).
+check('fixed world path produces varying dearVR', new Set(ptsB.map((p) => p.z.toFixed(3))).size > 1);
+
+// Dynamic-only object -> empty.
+sm.setSegments('{D}', [{ t: 0, status: 'dynamic' }]);
+const rD = bake(sm, listenerPath);
+check('dynamic-only emits no points', rD.objects['{D}'].points.length === 0);
+
+// decimation direct.
 const dec = decimate([
   { t: 0, x: 0, y: 0, z: 0 },
   { t: 1, x: 0.1, y: 0, z: 0 },

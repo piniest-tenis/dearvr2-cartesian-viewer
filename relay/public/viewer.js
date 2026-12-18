@@ -917,7 +917,10 @@ function handleObjectStatus(m) {
   const ids = Array.isArray(m.ids) ? m.ids : [];
   for (const id of ids) {
     const obj = objects.get(id);
-    if (obj) obj.status = m.status;
+    if (obj) {
+      obj.status = m.status;
+      if (m.offsets && m.offsets[id]) obj.offset = m.offsets[id];
+    }
     updateLegendStatus(id, m.status);
   }
   syncStatusButtons();

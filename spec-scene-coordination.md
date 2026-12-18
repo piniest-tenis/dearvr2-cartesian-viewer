@@ -290,6 +290,10 @@ shows the time and unwinds trails on discontinuity.
 | D42 | Facing derivation       | Listener facing = direction of motion (velocity), degenerate → hold last → world −Z                  | No anchor to look-at; facing follows the camera path                           | Interview | 2026-12-17 |
 | D43 | Tracked offset frame    | Tracked-single offset is listener-local (rotates with facing); dearVR = center + offset (constant)   | dearVR is already listener-relative, so a bound object is a constant           | Interview | 2026-12-17 |
 | D44 | Group/centroid removal  | Remove group tracking + centroid entirely (no groupMembers)                                           | Multiple tracked singles carry individual offsets; centroid was a red herring  | Interview | 2026-12-17 |
+| D45 | Status timeline         | Each object carries time-stamped status segments (fixed/dynamic/tracked-single); authored at the playhead | Tracking must be automatable: track for a period, break, track others          | Interview | 2026-12-18 |
+| D46 | Default status          | New objects default to **dynamic** (dearVR automation is the source of truth)                           | Fixed/tracked require an explicit capture action                              | Interview | 2026-12-18 |
+| D47 | Tracked offset capture  | "Tracked" auto-captures the object's current listener-relative position (its dearVR) as the offset     | Lock it where it already is, then move it with the listener                   | Interview | 2026-12-18 |
+| D48 | World-path capture      | "Fixed" captures the object's full dearVR envelope as its world path (listener-at-origin)              | Fixed objects may move in the world, not just pin                              | Interview | 2026-12-18 |
 
 ---
 

@@ -34,6 +34,7 @@ class State {
         mode: 0, // Coordinate System flag
         width: 0, // Stereo Width (0..1)
         speaking: 0, // 1 when audible media is under the playhead (bridge-reported)
+        path: null, // full dearVR envelope [{t,x,y,z}...] (for "fixed" world-path capture)
         x: 0.5, y: 0.5, z: 0.5,
         seq: -1,
         alive: true,

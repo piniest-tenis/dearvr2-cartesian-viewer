@@ -79,8 +79,8 @@ local function sample_points(pts, t)
   return pts[#pts].v
 end
 
--- Merge the Listener track's X/Y/Z envelopes into a time-grid path [{t,x,y,z}...].
-local function read_listener_path(track, fx)
+-- Merge a track's X/Y/Z envelopes into a time-grid path [{t,x,y,z}...].
+local function read_track_path(track, fx)
   local ex = reaper.GetFXEnvelope(track, fx, X_PARAM, false)
   local ey = reaper.GetFXEnvelope(track, fx, Y_PARAM, false)
   local ez = reaper.GetFXEnvelope(track, fx, Z_PARAM, false)
@@ -174,7 +174,12 @@ local function discover()
   listener = found_listener
   if listener then
     -- Read the Listener track's authored automation once per rescan.
-    listener.path = read_listener_path(listener.track, listener.fx)
+    listener.path = read_track_path(listener.track, listener.fx)
+  end
+  -- Read each object's authored automation once per rescan (its world path, used
+  -- when the object is captured as "fixed").
+  for _, inst in ipairs(found) do
+    inst.path = read_track_path(inst.track, inst.fx)
   end
   -- disambiguate duplicate labels
   local counts, seen = {}, {}
@@ -317,7 +322,16 @@ local function tick()
       first = false
       parts[#parts + 1] = inst.json .. mode .. ',"x":' .. fmt(x) .. ',"y":' .. fmt(y) ..
         ',"z":' .. fmt(z) .. ',"width":' .. fmt(w) .. ',"alive":' .. alive ..
-        ',"speaking":' .. (speaking[inst.id] or 0) .. '}'
+        ',"speaking":' .. (speaking[inst.id] or 0)
+      if inst.path and #inst.path > 0 then
+        parts[#parts + 1] = ',"path":['
+        for pi, k in ipairs(inst.path) do
+          if pi > 1 then parts[#parts + 1] = ',' end
+          parts[#parts + 1] = '{"t":' .. k.t .. ',"x":' .. k.x .. ',"y":' .. k.y .. ',"z":' .. k.z .. '}'
+        end
+        parts[#parts + 1] = ']'
+      end
+      parts[#parts + 1] = '}'
     end
     parts[#parts + 1] = ']'
     if listener and reaper.ValidatePtr2(0, listener.track, "MediaTrack*") then

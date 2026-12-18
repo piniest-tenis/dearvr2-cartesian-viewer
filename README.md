@@ -158,25 +158,29 @@ This is the original mode and always available — the viewer *shows* positions 
 
 ### B. Scene coordination
 
-#### 1. Object status (how each object behaves)
+#### 1. Object status (a per-object timeline)
 
-Click objects in the viewer to **multi-select**, then assign one of three statuses:
+Each object carries a **status timeline** — time-stamped segments. Click an object to select it, then
+set its status **at the current playhead**:
 
-| Status | `world_i(t)` | Bake behavior |
+| Status | Source of truth | Bake behavior |
 | --- | --- | --- |
-| **fixed** *(default)* | constant (pinned) | dearVR automation **generated** = `R⁻¹·(world_i − P)` to hold it world-fixed |
-| **dynamic** | its authored Reaper automation | untouched — moves freely, not bound to the listener |
-| **tracked-single** | `P + R·offset_i` (listener-local) | dearVR = `center + offset_i` (a constant) |
+| **dynamic** *(default)* | its authored dearVR automation | untouched — the tool never writes it |
+| **fixed** | its *world-space* motion (captured from its dearVR envelope) | dearVR = `R⁻¹·(world(t) − P)` to keep it world-coherent |
+| **tracked-single** | the listener's position | dearVR = `offset` (constant, locked to the listener) |
 
-- **fixed** — the object is pinned in the world; the bake moves it opposite the listener so it holds
-  its world position. Selected objects show a ring; the legend shows a status letter (F/D/T).
-- **dynamic** — the object's dearVR automation is left exactly as authored.
-- **tracked-single** — the object rides the listener at a fixed, per-object offset (set with the
-  X/Y/Z sliders, enabled when exactly one tracked object is selected). Multiple tracked objects each
-  carry their own offset.
+- **dynamic** — the object's dearVR automation (listener-relative) is what it is; the tool leaves it
+  alone. This is the default, so a freshly-seen object follows its existing automation.
+- **fixed** — the object may move in the world. Setting "fixed" captures its dearVR envelope as its
+  *world path*; the bake writes the inverse transform so it stays world-coherent as the listener moves.
+- **tracked-single** — setting "tracked" **auto-captures its current listener-relative position as the
+  offset** and locks it to the listener. It follows the listener until you set another status (the
+  "break"); you can track different objects at different times.
 
-**Affixing an object = set it to `fixed`** (the default). Place it at its intended world position,
-let the tool capture it, then bake so it holds still while the listener moves.
+Because statuses are **authored at the playhead** and the bake composes the segments into one
+continuous envelope, tracking (and fixed↔dynamic transitions) is automatable by construction — set the
+playhead, change the status, and the result is written as Reaper automation. The timeline persists in
+`relay/scene.json` and mirrors to the SceneCoordinator VST.
 
 #### 2. Listener motion
 
