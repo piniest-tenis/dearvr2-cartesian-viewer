@@ -105,8 +105,17 @@ function scaleFromWidth(w) {
   return WIDTH_SCALE_MIN + (WIDTH_SCALE_MAX - WIDTH_SCALE_MIN) * (Number.isFinite(w) ? w : DEFAULT_WIDTH);
 }
 
+function formatMeters(v) {
+  const s = String(Math.round(v * 10) / 10);
+  return s.endsWith('.0') ? s.slice(0, -2) : s;
+}
+
+function coordToMeters(c) {
+  return formatMeters((c - 0.5) * DISTANCE_SCALE) + 'm';
+}
+
 function formatCoords(x, y, z) {
-  return `${x.toFixed(2)}  ${y.toFixed(2)}  ${z.toFixed(2)}`;
+  return `${coordToMeters(x)}  ${coordToMeters(y)}  ${coordToMeters(z)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -451,11 +460,6 @@ let listenerForward = null;    // [x,y,z] — listener facing (world-space forwa
 const distanceRings = new THREE.Group();
 scene.add(distanceRings);
 
-function formatMeters(v) {
-  const s = String(Math.round(v * 10) / 10);
-  return s.endsWith('.0') ? s.slice(0, -2) : s;
-}
-
 function buildDistanceRings() {
   for (const d of RING_DISTANCES) {
     const r = d * RANGE; // scene units
@@ -756,10 +760,10 @@ function updateReadout(obj) {
   const z = p.z / RANGE + 0.5;
   readoutLabel.textContent = obj.nameEl.textContent;
   readoutCoords.innerHTML =
-    `X&nbsp; ${x.toFixed(3)}<br>` +
-    `Y&nbsp; ${y.toFixed(3)}<br>` +
-    `Z&nbsp; ${z.toFixed(3)}<br>` +
-    `dist ${normDistance(x, y, z).toFixed(3)}`;
+    `X&nbsp; ${coordToMeters(x)}<br>` +
+    `Y&nbsp; ${coordToMeters(y)}<br>` +
+    `Z&nbsp; ${coordToMeters(z)}<br>` +
+    `dist ${formatMeters(normDistance(x, y, z) * DISTANCE_SCALE)}m`;
   readout.classList.remove('hidden');
 }
 
