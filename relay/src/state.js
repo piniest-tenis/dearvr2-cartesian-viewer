@@ -30,6 +30,7 @@ class State {
         label: ov.label || src,
         color: ov.color || autoColor(this.objects.size),
         hidden: !!ov.hidden,
+        display: ov.display || 'ball', // 'human' | 'ball' | 'x'
         mode: 0, // Coordinate System flag
         width: 0, // Stereo Width (0..1)
         x: 0.5, y: 0.5, z: 0.5,
@@ -91,13 +92,14 @@ class State {
     if (patch.label !== undefined) o.label = patch.label;
     if (patch.color !== undefined) o.color = patch.color;
     if (patch.hidden !== undefined) o.hidden = patch.hidden;
+    if (patch.display !== undefined) o.display = patch.display;
   }
 
   snapshot() {
     const objects = {};
     for (const [id, o] of this.objects) {
       objects[id] = {
-        label: o.label, color: o.color, hidden: o.hidden, mode: o.mode,
+        label: o.label, color: o.color, hidden: o.hidden, mode: o.mode, display: o.display,
         x: o.x, y: o.y, z: o.z, width: o.width, stale: o.stale
       };
     }

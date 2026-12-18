@@ -10,11 +10,13 @@ const TRAIL_MAX_AGE = 7;  // seconds — trail fully fades to 0 by this age
 const TRAIL_GLOW_AGE = 2; // seconds — glowing head of the trail
 const TRAIL_HEAD_OPACITY = 0.8; // opacity at the trail head (origin)
 const MARKER_R = 0.06;    // base ball radius (scaled by Stereo Width)
-const BALL_OPACITY = 0.6; // semi-opaque: see overlapping balls
 const STALE_OPACITY = 0.35;
 const WIDTH_SCALE_MIN = 0.55;
 const WIDTH_SCALE_MAX = 2.0;
 const DEFAULT_WIDTH = 0.13;
+const DISPLAYS = ['human', 'ball', 'x'];
+const DISTANCE_SCALE = 30;            // meters per normalized unit (label = distance * scale)
+const RING_DISTANCES = [0.1, 0.25, 0.4, 0.5]; // normalized distances for concentric rings
 
 // ---------------------------------------------------------------------------
 // State
@@ -217,10 +219,88 @@ function ballRadius(width) {
   return MARKER_R * scaleFromWidth(width);
 }
 
+// ---------------------------------------------------------------------------
+// Display shapes: human / ball / x (per-object, persisted as an override)
+// ---------------------------------------------------------------------------
+let xTexture = null;
+function getXTexture() {
+  if (xTexture) return xTexture;
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 9;
+  ctx.lineCap = 'round';
+  const pad = 14;
+  ctx.beginPath();
+  ctx.moveTo(pad, pad); ctx.lineTo(size - pad, size - pad);
+  ctx.moveTo(size - pad, pad); ctx.lineTo(pad, size - pad);
+  ctx.stroke();
+  xTexture = new THREE.CanvasTexture(canvas);
+  return xTexture;
+}
+
+// Returns { group, meshes, materials } for a display type.
+function buildShape(display, color) {
+  if (display === 'human') {
+    const group = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.1 });
+    const head = new THREE.Mesh(new THREE.SphereGeometry(MARKER_R * 0.5, 16, 12), mat);
+    head.position.y = MARKER_R * 1.5;
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(MARKER_R * 0.4, MARKER_R * 0.7, 8, 16), mat);
+    body.position.y = MARKER_R * 0.2;
+    group.add(head, body);
+    return { group, meshes: [head, body], materials: [mat] };
+  }
+  if (display === 'x') {
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: getXTexture(), color, transparent: true, depthWrite: false
+    }));
+    sprite.scale.set(MARKER_R * 2.6, MARKER_R * 2.6, 1);
+    return { group: sprite, meshes: [sprite], materials: [sprite.material] };
+  }
+  // ball (default) — fully opaque
+  const mesh = new THREE.Mesh(
+    new THREE.SphereGeometry(MARKER_R, 24, 16),
+    new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.1 })
+  );
+  return { group: mesh, meshes: [mesh], materials: [mesh.material] };
+}
+
+function setShapeColor(obj, color) {
+  for (const m of obj.materials) m.color.set(color);
+}
+
+function setShapeOpacity(obj, opacity) {
+  for (const m of obj.materials) { m.opacity = opacity; m.transparent = opacity < 1; }
+}
+
+function setShapeEmissive(obj, hex) {
+  for (const m of obj.materials) if (m.emissive) m.emissive.setHex(hex);
+}
+
+function setObjectDisplay(obj, display) {
+  if (!DISPLAYS.includes(display) || display === obj.display) return;
+  obj.display = display;
+  obj.mesh.remove(obj.shape);
+  for (const m of obj.meshes) m.geometry.dispose();
+  for (const mat of obj.materials) mat.dispose();
+  const shape = buildShape(display, obj.color);
+  shape.group.userData.id = obj.id;
+  for (const m of shape.meshes) m.userData.id = obj.id;
+  obj.shape = shape.group;
+  obj.meshes = shape.meshes;
+  obj.materials = shape.materials;
+  obj.mesh.add(shape.group);
+  setShapeOpacity(obj, obj.stale ? STALE_OPACITY : 1.0);
+  if (hovered === obj) setShapeEmissive(obj, 0x335588);
+}
+
 function setStale(obj, stale) {
   if (obj.stale === stale) return;
   obj.stale = stale;
-  obj.mesh.material.opacity = stale ? STALE_OPACITY : BALL_OPACITY;
+  setShapeOpacity(obj, stale ? STALE_OPACITY : 1.0);
   obj.labelEl.classList.toggle('stale-label', stale);
   const it = legendItems.get(obj.id);
   if (it) it.li.classList.toggle('legend-stale', stale);
@@ -253,16 +333,25 @@ function applyHidden(obj) {
 function addObject(id, data) {
   const color = new THREE.Color(data.color || '#ffffff');
   const world = toWorld(data.x, data.y, data.z);
+  const display = DISPLAYS.includes(data.display) ? data.display : 'ball';
 
-  const mesh = new THREE.Mesh(
-    new THREE.SphereGeometry(MARKER_R, 24, 16),
-    new THREE.MeshStandardMaterial({
-      color, roughness: 0.35, metalness: 0.1,
-      transparent: true, opacity: BALL_OPACITY, depthWrite: false
+  const root = new THREE.Group();
+  root.position.copy(world);
+  const shape = buildShape(display, color);
+  shape.group.userData.id = id;
+  for (const m of shape.meshes) m.userData.id = id;
+  root.add(shape.group);
+
+  // Selection glow (faint blue edge glow; child of root so it scales/positions).
+  const glow = new THREE.Mesh(
+    new THREE.SphereGeometry(MARKER_R * 1.7, 24, 16),
+    new THREE.MeshBasicMaterial({
+      color: 0x4da3ff, transparent: true, opacity: 0.5,
+      blending: THREE.AdditiveBlending, side: THREE.BackSide, depthWrite: false
     })
   );
-  mesh.position.copy(world);
-  mesh.userData.id = id;
+  glow.visible = false;
+  root.add(glow);
 
   const { el: labelEl, nameEl, coordsEl } = makeObjectLabel(data.label || id);
   coordsEl.textContent = formatCoords(data.x, data.y, data.z);
@@ -270,16 +359,9 @@ function addObject(id, data) {
 
   const trail = makeTrail(color);
 
-  // Selection ring (child of the mesh so it scales with width).
-  const ring = new THREE.Mesh(
-    new THREE.SphereGeometry(MARKER_R * 1.55, 16, 12),
-    new THREE.MeshBasicMaterial({ color: 0x4da3ff, wireframe: true, transparent: true, opacity: 0.9, depthWrite: false })
-  );
-  ring.visible = false;
-  mesh.add(ring);
-
   const obj = {
-    id, mesh, label, labelEl, nameEl, coordsEl, trail, color, ring,
+    id, mesh: root, shape: shape.group, meshes: shape.meshes, materials: shape.materials,
+    label, labelEl, nameEl, coordsEl, trail, color, glow, display,
     history: [{ p: world.clone(), t: performance.now() }],
     status: data.status || 'fixed',
     offset: data.offset || { x: 0.5, y: 0.5, z: 0.5 },
@@ -290,7 +372,7 @@ function addObject(id, data) {
     width: Number.isFinite(data.width) ? data.width : DEFAULT_WIDTH
   };
 
-  scene.add(mesh);
+  scene.add(root);
   scene.add(trail.line);
   scene.add(label);
   objects.set(id, obj);
@@ -344,13 +426,14 @@ function removeObject(id) {
   scene.remove(obj.mesh);
   scene.remove(obj.trail.line);
   scene.remove(obj.label);
-  obj.mesh.geometry.dispose();
-  obj.mesh.material.dispose();
-  obj.ring.geometry.dispose();
-  obj.ring.material.dispose();
+  obj.glow.geometry.dispose();
+  obj.glow.material.dispose();
+  for (const m of obj.meshes) m.geometry.dispose();
+  for (const mat of obj.materials) mat.dispose();
   obj.trail.geometry.dispose();
   obj.trail.line.material.dispose();
   objects.delete(id);
+  selected.delete(id);
   removeLegendItem(id);
 }
 
@@ -365,8 +448,45 @@ let worldListener = null;      // {x,y,z} — the listener's current authored po
 let listenerTrackPos = null;   // {x,y,z} — the Listener track's position (snapshot fallback)
 let listenerForward = null;    // [x,y,z] — listener facing (world-space forward)
 
+// Concentric distance rings (centered on the listener, on the ground plane).
+const distanceRings = new THREE.Group();
+scene.add(distanceRings);
+
+function formatMeters(v) {
+  const s = String(Math.round(v * 10) / 10);
+  return s.endsWith('.0') ? s.slice(0, -2) : s;
+}
+
+function buildDistanceRings() {
+  for (const d of RING_DISTANCES) {
+    const r = d * RANGE; // scene units
+    const points = [];
+    const N = 96;
+    const halfGap = 0.14; // angular half-gap (radians) where the label interrupts the line
+    const a0 = halfGap;
+    const a1 = Math.PI * 2 - halfGap;
+    for (let i = 0; i <= N; i++) {
+      const a = a0 + (a1 - a0) * (i / N);
+      points.push(new THREE.Vector3(Math.cos(a) * r, 0, Math.sin(a) * r));
+    }
+    const geo = new THREE.BufferGeometry().setFromPoints(points);
+    const mat = new THREE.LineBasicMaterial({ color: 0x3a5a80, transparent: true, opacity: 0.4 });
+    distanceRings.add(new THREE.Line(geo, mat));
+
+    const el = document.createElement('div');
+    el.className = 'ring-label';
+    el.textContent = formatMeters(d * DISTANCE_SCALE) + 'm';
+    const label = new CSS2DObject(el);
+    label.position.set(r, 0, 0);
+    distanceRings.add(label);
+  }
+}
+buildDistanceRings();
+
 function positionListenerMarker(x, y, z) {
-  listenerGroup.position.copy(toWorld(x, y, z));
+  const v = toWorld(x, y, z);
+  listenerGroup.position.copy(v);
+  distanceRings.position.set(v.x, 0, v.z); // rings stay on the ground plane
 }
 
 function orientListener(forward) {
@@ -431,16 +551,20 @@ const offsetY = document.getElementById('offset-y');
 const offsetZ = document.getElementById('offset-z');
 const selectionInfo = document.getElementById('selection-info');
 
-// Multi-selection + per-object status (fixed / dynamic / tracked-single).
+// Single-select + per-object status (fixed / dynamic / tracked-single).
 const selected = new Set(); // id -> true
 
-function toggleSelect(id) {
+function selectObject(id) {
   if (id == null) {
     if (selected.size) { selected.clear(); updateSelectionUI(); }
     return;
   }
-  if (selected.has(id)) selected.delete(id);
-  else selected.add(id);
+  if (selected.has(id) && selected.size === 1) {
+    selected.clear(); // clicking the already-selected item deselects
+  } else {
+    selected.clear();
+    selected.add(id);
+  }
   updateSelectionUI();
 }
 
@@ -468,7 +592,7 @@ function syncOffsetControls() {
 
 function updateSelectionUI() {
   for (const [oid, obj] of objects) {
-    obj.ring.visible = selected.has(oid);
+    obj.glow.visible = selected.has(oid);
   }
   const n = selected.size;
   if (n === 0) {
@@ -479,6 +603,7 @@ function updateSelectionUI() {
   }
   syncStatusButtons();
   syncOffsetControls();
+  syncLegendSelection();
 }
 
 const statusButtons = document.querySelectorAll('#listener button[data-status]');
@@ -545,6 +670,7 @@ function addLegendItem(id, data) {
     if (obj) { obj.hidden = hidden; applyHidden(obj); } // apply immediately
     sendOverride(id, { hidden });
   });
+  toggle.addEventListener('click', (e) => e.stopPropagation());
 
   const swatch = document.createElement('span');
   swatch.className = 'swatch';
@@ -565,9 +691,43 @@ function addLegendItem(id, data) {
   status.dataset.status = st0;
   status.title = st0;
 
-  li.append(toggle, swatch, name, pos, status);
+  // Display shape picker (human / ball / x).
+  const pick = document.createElement('span');
+  pick.className = 'display-pick';
+  const btns = {};
+  for (const d of DISPLAYS) {
+    const b = document.createElement('button');
+    b.dataset.display = d;
+    b.title = d;
+    b.textContent = d === 'human' ? '👤' : d === 'ball' ? '●' : '✕';
+    b.classList.toggle('active', (data.display || 'ball') === d);
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const obj = objects.get(id);
+      if (obj) setObjectDisplay(obj, d);
+      for (const bb of Object.values(btns)) bb.classList.toggle('active', bb.dataset.display === d);
+      sendOverride(id, { display: d });
+    });
+    btns[d] = b;
+    pick.appendChild(b);
+  }
+
+  li.append(toggle, swatch, name, pos, status, pick);
+  li.addEventListener('click', () => selectObject(id));
   legendList.appendChild(li);
-  legendItems.set(id, { li, toggle, swatch, name, pos, status });
+  legendItems.set(id, { li, toggle, swatch, name, pos, status, pick, btns });
+}
+
+function updateLegendDisplay(id, display) {
+  const it = legendItems.get(id);
+  if (!it || !it.btns) return;
+  for (const [d, b] of Object.entries(it.btns)) b.classList.toggle('active', d === display);
+}
+
+function syncLegendSelection() {
+  for (const [id, it] of legendItems) {
+    it.li.classList.toggle('legend-selected', selected.has(id));
+  }
 }
 
 function statusLetter(status) {
@@ -602,9 +762,9 @@ let hovered = null;
 
 function setHover(obj) {
   if (hovered === obj) return;
-  if (hovered) hovered.mesh.material.emissive.setHex(0x000000);
+  if (hovered) setShapeEmissive(hovered, 0x000000);
   hovered = obj;
-  if (obj) obj.mesh.material.emissive.setHex(0x335588);
+  if (obj) setShapeEmissive(obj, 0x335588);
 }
 
 function pickHover(clientX, clientY) {
@@ -613,7 +773,7 @@ function pickHover(clientX, clientY) {
   pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(pointer, camera);
   const meshes = [];
-  for (const o of objects.values()) if (o.mesh.visible) meshes.push(o.mesh);
+  for (const o of objects.values()) if (o.mesh.visible) for (const m of o.meshes) meshes.push(m);
   const hits = raycaster.intersectObjects(meshes, false);
   return hits.length ? objects.get(hits[0].object.userData.id) : null;
 }
@@ -710,6 +870,10 @@ function handleSnapshot(m) {
       if (data.label !== undefined && obj.nameEl.textContent !== data.label) obj.nameEl.textContent = data.label;
       obj.hidden = !!data.hidden;
       applyHidden(obj);
+      if (data.display !== undefined && data.display !== obj.display) {
+        setObjectDisplay(obj, data.display);
+        updateLegendDisplay(id, data.display);
+      }
     }
     updateObject(id, data.x, data.y, data.z, data.stale, data.width);
   }
@@ -739,12 +903,16 @@ function handleObject(m) {
   }
   if (m.color !== undefined) {
     const c = new THREE.Color(m.color);
-    if (obj) { obj.color = c; obj.mesh.material.color.set(c); obj.trail.color.copy(c); }
+    if (obj) { obj.color = c; setShapeColor(obj, c); obj.trail.color.copy(c); }
     if (it) it.swatch.style.background = m.color;
   }
   if (m.hidden !== undefined && obj) {
     obj.hidden = !!m.hidden;
     applyHidden(obj);
+  }
+  if (m.display !== undefined && obj) {
+    setObjectDisplay(obj, m.display);
+    updateLegendDisplay(id, m.display);
   }
 }
 
@@ -891,7 +1059,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   renderer.domElement.releasePointerCapture(e.pointerId);
   if (wasClick) {
     const hit = pickHover(e.clientX, e.clientY);
-    toggleSelect(hit ? hit.id : null);
+    selectObject(hit ? hit.id : null);
   }
 });
 

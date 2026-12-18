@@ -214,6 +214,7 @@ wss.on('connection', (ws) => {
       if ('label' in msg) patch.label = msg.label;
       if ('color' in msg) patch.color = msg.color;
       if ('hidden' in msg) patch.hidden = !!msg.hidden;
+      if ('display' in msg && ['human', 'ball', 'x'].includes(msg.display)) patch.display = msg.display;
       config.setOverride(msg.id, patch);
       state.applyOverride(msg.id, patch);
       broadcast({ type: 'object', id: msg.id, ...patch });
