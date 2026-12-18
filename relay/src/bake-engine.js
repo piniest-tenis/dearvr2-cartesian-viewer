@@ -84,6 +84,23 @@ function velocityFacing(path, t, lastFacing) {
   return frameFromForward(fwd);
 }
 
+// Listener facing at time t, per the listener's FACING TIMELINE:
+//   - 'look-at'  : face a fixed target object (arc shots) — its world position at t.
+//   - 'velocity' : face the direction of motion (fallback).
+function resolveFacing(sceneModel, listenerPath, t, lastFacing) {
+  const cfg = sceneModel.facingAt(t);
+  if (cfg.mode === 'look-at' && cfg.target) {
+    const targetWorld = sceneModel.resolve(cfg.target, t).world;
+    const tp = samplePath(targetWorld, t);
+    const lp = samplePath(listenerPath, t);
+    if (tp && lp) {
+      const fwd = norm(sub([tp.x, tp.y, tp.z], [lp.x, lp.y, lp.z]));
+      if (len(fwd) > 1e-9) return frameFromForward(fwd);
+    }
+  }
+  return velocityFacing(listenerPath, t, lastFacing) || lastFacing || frameFromForward([0, 0, 1]);
+}
+
 // world -> listener (inverse transform). dearVR = center + Rᵀ · (world − P).
 // The center [0.5,0.5,0.5] maps the listener-relative offset back to DearVR 0-1 space.
 function toListener(frame, pos, world) {
@@ -141,12 +158,12 @@ function bake(sceneModel, listenerPath, tolerance, startTime) {
   if (path && st !== null) path = path.filter((k) => k.t >= st - 1e-9);
   const objects = {};
   for (const [id, obj] of Object.entries(sceneModel.data.objects)) {
-    objects[id] = bakeObject(id, obj, path, tol, st);
+    objects[id] = bakeObject(sceneModel, id, obj, path, tol, st);
   }
   return { listenerPath: path || null, objects };
 }
 
-function bakeObject(id, obj, listenerPath, tol, startTime) {
+function bakeObject(sceneModel, id, obj, listenerPath, tol, startTime) {
   const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
   const segments = (obj && obj.segments ? obj.segments : []).slice().sort((a, b) => a.t - b.t);
   const raw = [];
@@ -202,7 +219,7 @@ function bakeObject(id, obj, listenerPath, tol, startTime) {
       if (!lp) continue;
       const P = [lp.x, lp.y, lp.z];
       if (!isFiniteVec(P)) continue;
-      const frame = velocityFacing(listenerPath, t, lastFacing) || frameFromForward([0, 0, 1]);
+      const frame = resolveFacing(sceneModel, listenerPath, t, lastFacing);
       lastFacing = frame;
       const dearVR = toListener(frame, P, w);
       if (!isFiniteVec(dearVR)) continue;
@@ -223,9 +240,7 @@ function bakeObject(id, obj, listenerPath, tol, startTime) {
 function worldPositions(sceneModel, positions, listenerPath, listenerPos, playhead) {
   const P = listenerPos && listenerPos.length === 3 && isFiniteVec(listenerPos) ? listenerPos : null;
   const t = Number.isFinite(playhead) ? playhead : (listenerPath && listenerPath.length ? listenerPath[0].t : 0);
-  let facing = null;
-  if (P && listenerPath && listenerPath.length > 0) facing = velocityFacing(listenerPath, t, null);
-  const frame = facing || frameFromForward([0, 0, 1]);
+  const frame = resolveFacing(sceneModel, listenerPath, t, null);
 
   const objects = {};
   for (const [id, o] of Object.entries(positions || {})) {
@@ -250,7 +265,7 @@ function worldPositions(sceneModel, positions, listenerPath, listenerPos, playhe
       }
     }
   }
-  return { listenerPos: P, listenerForward: facing ? facing.forward : null, objects };
+  return { listenerPos: P, listenerForward: frame ? frame.forward : null, objects };
 }
 
 // ---------------------------------------------------------------------------
@@ -273,5 +288,5 @@ function detectTeleport(path, threshold) {
 
 module.exports = {
   bake, bakeObject, worldPositions, detectTeleport,
-  frameFromForward, velocityFacing, toListener, listenerToWorld, samplePath, decimate, TOLERANCE
+  frameFromForward, velocityFacing, resolveFacing, toListener, listenerToWorld, samplePath, decimate, TOLERANCE
 };

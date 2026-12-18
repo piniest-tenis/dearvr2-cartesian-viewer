@@ -21,21 +21,22 @@ const log = require('./logger');
 // composes the segments into one continuous dearVR envelope.
 
 const MODES = ['fixed', 'dynamic', 'tracked-single'];
+const FACING_MODES = ['velocity', 'look-at'];
 const CENTER = { x: 0.5, y: 0.5, z: 0.5 };
 
 const DEFAULT_MODEL = {
-  version: 3,
+  version: 4,
   project: { fingerprint: null, trackGuids: [] },
-  listener: {},
+  listener: { facing: [{ t: 0, mode: 'velocity', target: null }] },
   objects: {},       // stableId -> { label, segments: [{t, status, world, offset}] }
   fingerprints: {}
 };
 
 function cloneDefault() {
   return {
-    version: 3,
+    version: 4,
     project: { fingerprint: null, trackGuids: [] },
-    listener: {},
+    listener: { facing: [{ t: 0, mode: 'velocity', target: null }] },
     objects: {},
     fingerprints: {}
   };
@@ -98,11 +99,19 @@ class SceneModel {
         for (const [id, o] of Object.entries(raw.objects || {})) {
           objects[id] = normalizeObject(o);
         }
+        const rawFacing = (raw.listener && Array.isArray(raw.listener.facing)) ? raw.listener.facing : null;
+        const facing = rawFacing && rawFacing.length
+          ? rawFacing.map((f) => ({
+              t: Number.isFinite(f.t) ? f.t : 0,
+              mode: FACING_MODES.includes(f.mode) ? f.mode : 'velocity',
+              target: f.target || null
+            })).sort((a, b) => a.t - b.t)
+          : [{ t: 0, mode: 'velocity', target: null }];
         this.data = {
           ...cloneDefault(),
           ...raw,
           project: { ...cloneDefault().project, ...(raw.project || {}) },
-          listener: {},
+          listener: { facing },
           objects,
           fingerprints: raw.fingerprints || {}
         };
@@ -198,6 +207,41 @@ class SceneModel {
     return seg;
   }
 
+  // ---- listener facing (camera orientation) ----
+  // Add (or replace, at the same time) a facing segment.
+  addFacingSegment(t, mode, target) {
+    const seg = {
+      t: Number.isFinite(t) ? t : 0,
+      mode: FACING_MODES.includes(mode) ? mode : 'velocity',
+      target: target || null
+    };
+    const list = this.data.listener.facing;
+    const i = list.findIndex((s) => Math.abs(s.t - seg.t) < 1e-6);
+    if (i >= 0) list[i] = seg; else list.push(seg);
+    list.sort((a, b) => a.t - b.t);
+    return seg;
+  }
+
+  // The facing segment active at time t.
+  facingAt(t) {
+    const list = this.data.listener.facing;
+    let active = null;
+    for (const s of list) {
+      if (s.t <= t) active = s; else break;
+    }
+    return active || { t: 0, mode: 'velocity', target: null };
+  }
+
+  setFacing(segments) {
+    const list = (segments || []).map((f) => ({
+      t: Number.isFinite(f.t) ? f.t : 0,
+      mode: FACING_MODES.includes(f.mode) ? f.mode : 'velocity',
+      target: f.target || null
+    })).sort((a, b) => a.t - b.t);
+    this.data.listener.facing = list.length ? list : [{ t: 0, mode: 'velocity', target: null }];
+    return this.data.listener.facing;
+  }
+
   // ---- fingerprints (drift detection) ----
   setFingerprint(id, hash) {
     this.data.fingerprints[id] = hash;
@@ -220,4 +264,4 @@ class SceneModel {
   }
 }
 
-module.exports = { SceneModel, DEFAULT_MODEL, MODES, CENTER };
+module.exports = { SceneModel, DEFAULT_MODEL, MODES, FACING_MODES, CENTER };

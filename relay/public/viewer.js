@@ -604,6 +604,40 @@ statusButtons.forEach((btn) => btn.addEventListener('click', () => {
   updateSelectionUI();
 }));
 
+// Listener facing (camera orientation): motion (velocity) or look-at a target object.
+let facingConfig = { mode: 'velocity', target: null };
+const facingButtons = document.querySelectorAll('#listener button[data-facing]');
+const facingTargetSelect = document.getElementById('facing-target');
+
+function syncFacingUI() {
+  facingButtons.forEach((b) => b.classList.toggle('active', b.dataset.facing === facingConfig.mode));
+  facingTargetSelect.disabled = facingConfig.mode !== 'look-at';
+  if (facingConfig.target && objects.has(facingConfig.target)) facingTargetSelect.value = facingConfig.target;
+}
+
+function populateFacingTarget(targetId) {
+  const cur = facingTargetSelect.value;
+  facingTargetSelect.innerHTML = '<option value="">(none)</option>';
+  for (const [id, o] of objects) {
+    const opt = document.createElement('option');
+    opt.value = id;
+    opt.textContent = o.nameEl.textContent;
+    facingTargetSelect.appendChild(opt);
+  }
+  facingTargetSelect.value = (targetId && objects.has(targetId)) ? targetId : (cur || '');
+}
+
+facingButtons.forEach((btn) => btn.addEventListener('click', () => {
+  facingConfig.mode = btn.dataset.facing;
+  syncFacingUI();
+  sendWs({ type: 'set-listener-facing', mode: facingConfig.mode, target: facingConfig.target });
+}));
+
+facingTargetSelect.addEventListener('change', () => {
+  facingConfig.target = facingTargetSelect.value || null;
+  sendWs({ type: 'set-listener-facing', mode: facingConfig.mode, target: facingConfig.target });
+});
+
 function onOffsetChange() {
   if (selected.size !== 1) return;
   const id = [...selected][0];
@@ -825,6 +859,7 @@ function connect() {
     else if (m.type === 'object') handleObject(m);
     else if (m.type === 'object-status') handleObjectStatus(m);
     else if (m.type === 'object-offset') handleObjectOffset(m);
+    else if (m.type === 'listener-facing') handleListenerFacing(m);
     else if (m.type === 'bridge') handleBridge(m);
     else if (m.type === 'preview') handlePreview(m);
     else if (m.type === 'bake-status') handleBakeStatus(m);
@@ -876,6 +911,11 @@ function handleSnapshot(m) {
   } else {
     listenerTrackPos = null;
   }
+  if (m.facing) {
+    facingConfig = { mode: m.facing.mode || 'velocity', target: m.facing.target || null };
+    populateFacingTarget(m.facing.target);
+  }
+  syncFacingUI();
   applyView();
   handleBridge(m.bridge);
 }
@@ -931,6 +971,11 @@ function handleObjectOffset(m) {
   const obj = objects.get(m.id);
   if (obj && m.offset) obj.offset = m.offset;
   syncOffsetControls();
+}
+
+function handleListenerFacing(m) {
+  facingConfig = { mode: m.mode || 'velocity', target: m.target || null };
+  syncFacingUI();
 }
 
 let prevPlayhead = null;

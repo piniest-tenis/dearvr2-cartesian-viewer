@@ -132,12 +132,13 @@ function sceneSnapshot() {
     o.status = r.status;
     o.offset = r.offset;
   }
+  snap.facing = sceneModel.facingAt(t);
   return snap;
 }
 
-// Build the full scene config (per-object status timeline) as a plain object.
+// Build the full scene config (listener facing + per-object status timeline).
 function buildSceneConfig() {
-  const cfg = {};
+  const cfg = { __facing__: sceneModel.data.listener.facing };
   for (const [id] of state.objects) {
     const obj = sceneModel.data.objects[id];
     cfg[id] = obj ? { segments: obj.segments } : { segments: [{ t: 0, status: 'dynamic' }] };
@@ -152,7 +153,9 @@ function syncSceneConfigToVst() {
 
 // Apply a config read back from the VST (cold-start source of truth).
 function applySceneConfig(cfg) {
+  if (cfg && cfg.__facing__) sceneModel.setFacing(cfg.__facing__);
   for (const [id, c] of Object.entries(cfg || {})) {
+    if (id === '__facing__') continue;
     if (!state.objects.has(id) || !c || typeof c !== 'object') continue;
     if (Array.isArray(c.segments) && c.segments.length) {
       sceneModel.setSegments(id, c.segments);
@@ -234,6 +237,13 @@ wss.on('connection', (ws) => {
         broadcast({ type: 'object-offset', id: msg.id, offset: sceneModel.resolve(msg.id, t).offset });
         broadcastPreview();
       }
+    } else if (msg.type === 'set-listener-facing') {
+      const t = state.bridge.playhead || 0;
+      sceneModel.addFacingSegment(t, msg.mode, msg.target || null);
+      sceneModel.save();
+      syncSceneConfigToVst();
+      broadcast({ type: 'listener-facing', mode: msg.mode, target: msg.target || null });
+      broadcastPreview();
     } else if (msg.type === 'apply') {
       const drift = detectDrift();
       if (drift.length) {

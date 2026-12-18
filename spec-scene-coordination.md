@@ -294,6 +294,7 @@ shows the time and unwinds trails on discontinuity.
 | D46 | Default status          | New objects default to **dynamic** (dearVR automation is the source of truth)                           | Fixed/tracked require an explicit capture action                              | Interview | 2026-12-18 |
 | D47 | Tracked offset capture  | "Tracked" auto-captures the object's current listener-relative position (its dearVR) as the offset     | Lock it where it already is, then move it with the listener                   | Interview | 2026-12-18 |
 | D48 | World-path capture      | "Fixed" captures the object's full dearVR envelope as its world path (listener-at-origin)              | Fixed objects may move in the world, not just pin                              | Interview | 2026-12-18 |
+| D49 | Listener facing         | Facing is a timeline of velocity / look-at segments; look-at locks onto a fixed object (arc shots)      | Movement is a poor facing indicator; a camera can strafe/rail/crane while facing elsewhere | Interview | 2026-12-18 |
 
 ---
 
