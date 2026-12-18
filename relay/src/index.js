@@ -105,24 +105,6 @@ function broadcastPreview() {
   });
 }
 
-// Detect drift: a FIXED object's captured world position differs from its current
-// position (the user hand-edited automation since the last capture).
-function detectDrift() {
-  const drift = [];
-  const t = state.bridge.playhead || 0;
-  for (const [id, o] of state.objects) {
-    const r = sceneModel.resolve(id, t);
-    if (r.status !== 'fixed' || !r.world || r.world.length === 0) continue;
-    const w = r.world[0];
-    const dx = w.x - o.x, dy = w.y - o.y, dz = w.z - o.z;
-    const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    if (d > 0.001) {
-      drift.push({ id, label: o.label, from: { x: w.x, y: w.y, z: w.z }, to: { x: o.x, y: o.y, z: o.z }, distance: d });
-    }
-  }
-  return drift;
-}
-
 // State snapshot enriched with the per-object status + offset active at the playhead.
 function sceneSnapshot() {
   const snap = state.snapshot();
@@ -160,7 +142,7 @@ function applySceneConfig(cfg) {
     if (Array.isArray(c.segments) && c.segments.length) {
       sceneModel.setSegments(id, c.segments);
     } else if (c.status) {
-      sceneModel.setSegments(id, [{ t: 0, status: c.status, world: [], offset: c.offset }]);
+      sceneModel.setSegments(id, [{ t: 0, status: c.status, offset: c.offset }]);
     }
   }
 }
@@ -211,15 +193,13 @@ wss.on('connection', (ws) => {
       for (const id of ids) {
         const o = state.objects.get(id);
         if (!o) continue;
-        if (status === 'fixed') {
-          // Capture the object's dearVR envelope as its world path (listener-at-origin).
-          const world = (o.path && o.path.length) ? o.path : [{ t: 0, x: o.x, y: o.y, z: o.z }];
-          sceneModel.addSegment(id, t, 'fixed', world, null);
-        } else if (status === 'tracked-single') {
-          // Capture the current listener-relative position as the offset.
-          sceneModel.addSegment(id, t, 'tracked-single', null, { x: o.x, y: o.y, z: o.z });
+        if (status === 'tracked-single') {
+          // Lock to the listener at the object's current listener-relative position.
+          sceneModel.addSegment(id, t, 'tracked-single', { x: o.x, y: o.y, z: o.z });
         } else {
-          sceneModel.addSegment(id, t, 'dynamic', null, null);
+          // fixed/dynamic are just a status flag: a fixed object's world path is
+          // its LIVE dearVR envelope (read at bake time), never a snapshot.
+          sceneModel.addSegment(id, t, status);
         }
       }
       sceneModel.save();
@@ -245,16 +225,16 @@ wss.on('connection', (ws) => {
       broadcast({ type: 'listener-facing', mode: msg.mode, target: msg.target || null });
       broadcastPreview();
     } else if (msg.type === 'apply') {
-      const drift = detectDrift();
-      if (drift.length) {
-        log(`apply: drift detected on ${drift.length} object(s)`);
-        broadcast({ type: 'drift', objects: drift });
-      }
       const listenerPath = state.listener && state.listener.path && state.listener.path.length
         ? state.listener.path
         : (state.listener ? [{ t: 0, x: state.listener.x, y: state.listener.y, z: state.listener.z }] : null);
+      // Each object's live dearVR envelope (a fixed object's world path).
+      const objectPaths = {};
+      for (const [id, o] of state.objects) {
+        objectPaths[id] = (o.path && o.path.length) ? o.path : [{ t: 0, x: o.x, y: o.y, z: o.z }];
+      }
       const startTime = msg.fromPlayhead ? state.bridge.playhead : null;
-      const result = bake(sceneModel, listenerPath, null, startTime);
+      const result = bake(sceneModel, listenerPath, objectPaths, null, startTime);
       const objects = {};
       for (const [id, o] of Object.entries(result.objects)) {
         if (o.points && o.points.length) objects[id] = o.points;
@@ -262,23 +242,11 @@ wss.on('connection', (ws) => {
       const cmd = commandChannel.send('bake', { objects });
       log(`apply: ${Object.keys(objects).length} object(s) -> command #${cmd.commandId}`);
       broadcast({ type: 'bake-status', commandId: cmd.commandId, objectCount: Object.keys(objects).length });
-    } else if (msg.type === 're-import') {
-      // Re-capture the world path for the fixed segment active at the playhead.
-      const t = state.bridge.playhead || 0;
-      for (const [id, o] of state.objects) {
-        const r = sceneModel.resolve(id, t);
-        if (r.status === 'fixed') {
-          const world = (o.path && o.path.length) ? o.path : [{ t: 0, x: o.x, y: o.y, z: o.z }];
-          sceneModel.addSegment(id, t, 'fixed', world, null);
-        }
-      }
-      sceneModel.save();
-      broadcast({ type: 're-imported', objectCount: state.objects.size });
     } else if (msg.type === 'reset-scene') {
       // Return to a neutral "receive" state for the next scene (D33/D34).
       const t = state.bridge.playhead || 0;
       for (const [id] of state.objects) {
-        sceneModel.setSegments(id, [{ t, status: 'dynamic', world: [], offset: { x: 0.5, y: 0.5, z: 0.5 } }]);
+        sceneModel.setSegments(id, [{ t, status: 'dynamic', offset: { x: 0.5, y: 0.5, z: 0.5 } }]);
       }
       sceneModel.save();
       syncSceneConfigToVst();

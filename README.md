@@ -206,18 +206,19 @@ reads that automation as `P_listener(t)`; the listener **faces its direction of 
    - validates each track GUID + FX + X/Y/Z param names,
    - writes all envelope points as a **single undoable step** (Ctrl-Z reverts the whole bake).
 
-#### 5. Drift detection & re-import
+#### 5. Fixed objects are live-tracked (no capture)
 
-The scene model captures each **fixed** object's world position and fingerprints the automation. If a
-fixed object's current position no longer matches its captured world (you hand-edited automation), the
-tool warns on **Apply** and you can **re-import** to re-capture world positions from the current
-automation.
+A **fixed** object is world-anchored, but **not static**: its dearVR automation (authored with the
+listener at the origin) **is** its world path. The viewer tracks it live as you author it, and the
+bake reads the live envelope at bake time — there is no "capture" step. Because the live envelope is
+authoritative, re-bake reads the current track values; **undo (Ctrl-Z) a bake before re-baking** so
+you don't treat baked (listener-relative) output as world.
 
 #### 6. Scene reset (multi-scene compositions)
 
-**"New Scene"** returns the tool to a neutral "receive" state: every object → `fixed`, offsets reset
-to center, world positions re-captured, preview cleared. It is tool-side only — it does **not**
-un-bake the previous scene's automation (revert via Reaper undo) and does **not** touch the transport.
+**"New Scene"** returns the tool to a neutral "receive" state: every object → `dynamic`, offsets reset
+to center, preview cleared. It is tool-side only — it does **not** un-bake the previous scene's
+automation (revert via Reaper undo) and does **not** touch the transport.
 
 #### 7. Motion trails & playhead
 

@@ -63,13 +63,16 @@ Per-object status, assigned in the viewer (click objects to multi-select, then s
 
 | Mode | `world_i(t)` | Bake behavior |
 | --- | --- | --- |
-| **fixed** *(default)* | constant (pinned) | dearVR automation GENERATED = `R⁻¹·(world_i − P)` to hold it world-fixed |
-| **dynamic** | its authored Reaper automation | untouched — moves freely, not bound to the listener |
+| **fixed** | its **live dearVR envelope** (authored with the listener at the origin, so dearVR == world) | dearVR GENERATED = `R⁻¹·(world_i − P)` to hold it world-fixed |
+| **dynamic** *(default)* | `P + R·(dearVR_i − center)` (listener-relative) | untouched — already listener-relative |
 | **tracked-single** | `P + R·offset_i` (listener-local) | dearVR = `center + offset_i` (a constant) |
 
-- **fixed** — the object is pinned in the world; the bake writes automation that moves opposite the
-  listener so it holds its world position.
-- **dynamic** — the object's dearVR automation is left exactly as authored (moves freely).
+- **fixed** — **world-anchored**, but NOT static: a physical object (a character walking, a ball
+  thrown) that moves in the world. Its dearVR automation is authored with the listener at the origin,
+  so dearVR == world. The viewer **tracks it live**; the bake rewrites it as `R⁻¹·(world − P)` so it
+  holds its world position while the listener moves.
+- **dynamic** — **listener-relative** (e.g. a voice in a character's head). Its dearVR automation is
+  already relative to the listener and is left exactly as authored.
 - **tracked-single** — the object is bound to the listener at a fixed, per-object, **listener-local**
   offset (rotates with the listener's facing). Multiple tracked singles each carry their own offset.
   Because dearVR is already listener-relative, a tracked object's automation is a constant = its offset.
@@ -80,8 +83,9 @@ Per-object status, assigned in the viewer (click objects to multi-select, then s
 
 - The listener path is **authored on the Listener track** (its dearVR X/Y/Z automation). There is no
   "listener follows an object" mode — the listener is the source of motion, and objects bind to it.
-- **Facing = direction of motion** (velocity-derived, never authored). Degenerate (zero velocity)
-  falls back to the last facing, then world −Z.
+- **Facing** follows the listener's **facing timeline** (velocity / look-at, authored at the
+  playhead). Velocity faces the direction of motion; look-at faces a fixed target object (arc shots).
+  Degenerate (zero velocity) falls back to the last facing, then world −Z.
 - **Group/centroid tracking is removed** — objects never drive the listener.
 
 ### Listener track
@@ -143,11 +147,12 @@ move them into the `.rpp` later is `SetProjExtState` or a VST state chunk.
 - **Reverse command channel:** a second file the relay writes and the bridge polls. Writes are
   **atomic (tmp + rename)** and carry a **monotonic command id** (bridge ignores replayed/out-of-
   order ids).
-- **Scene model (source of truth):** a persistent world-space model per project. The **authored**
-  world position of each **fixed** object is stored at first capture and **never re-derived from
-  Reaper automation** (prevents re-bake accumulation). Stored as sparse keyframes, capped.
-- **Drift detection:** envelope fingerprints captured at bake time; a mismatch before the next bake
-  warns and offers an explicit "re-import from Reaper."
+- **Scene model (source of truth):** a persistent world-space model per project. A **fixed** object's
+  world path is its **live dearVR envelope** (authored with the listener at the origin) — no snapshot
+  is stored, so the viewer tracks it live. Re-bake re-reads the envelope; a baked project must be
+  **undone (single undo step) before re-baking** to avoid treating baked output as world.
+- **Project linkage:** the model stores a project fingerprint (track-GUID set + envelope hashes) to
+  detect save-as/restore-backup mismatches.
 - **Project linkage:** the model stores a project fingerprint (track-GUID set + envelope hashes) to
   detect save-as/restore-backup mismatches.
 
@@ -184,7 +189,8 @@ authenticated command file (nonce).
 - Listener teleports (step in automation) → reject/warn or clamp rate.
 - NaN read → rejected (finite guard).
 - Track/FX deleted mid-bake → pre-validation + `pcall` abort.
-- Hand-edit between bakes → fingerprint mismatch → warn + re-import.
+- Hand-edit between bakes → no drift detection (the live envelope is authoritative); re-bake
+  requires undo first.
 - Tempo/timebase change → baked points are absolute-time; documented tempo-dependency (re-bake
   after tempo edits).
 - Polar-mode instance → **spike-verified: Cartesian writes are NOT honored in polar mode** (the
@@ -198,11 +204,10 @@ authenticated command file (nonce).
 
 **Concept:** a single `reset-scene` action, **tool-side only** (no Reaper writes):
 
-1. **Status reset** → every object returns to `fixed`, offsets reset to center `[0.5,0.5,0.5]`.
-2. **World re-capture** → each object's current DearVR position becomes its world position.
-3. **Listener reset** → the tool's displayed listener returns to center (the Listener track's Reaper
+1. **Status reset** → every object returns to `dynamic`, offsets reset to center `[0.5,0.5,0.5]`.
+2. **Listener reset** → the tool's displayed listener returns to center (the Listener track's Reaper
    automation is NOT overwritten — the user re-authors it per scene).
-4. **Fresh snapshot** + cleared preview ghosts.
+3. **Fresh snapshot** + cleared preview ghosts.
 
 **Command:** `reset-scene` (viewer → relay). **UI:** a "New Scene" button in the Listener panel.
 
@@ -257,9 +262,9 @@ shows the time and unwinds trails on discontinuity.
 | D9  | Bake span               | Listener's active span only                                                                    | Don't touch automation outside the move                                   | Interview | 2026-12-17 |
 | D10 | Workflow                | Preview (dry-run) then commit (single undo step)                                              | Verisimilitude check before destructive write                              | Interview | 2026-12-17 |
 | D11 | Fluid source            | Existing Reaper automation (read)                                                             | User animates characters in Reaper                                        | Interview | 2026-12-17 |
-| D12 | Source of truth         | Persistent world-space scene model; authored path stored, never re-read from baked output      | Clean re-bakes, no accumulation                                            | Interview | 2026-12-17 |
+| D12 | Source of truth         | Persistent world-space scene model; a fixed object's world path = its LIVE dearVR envelope (undo before re-bake) | No snapshot — fixed objects stay live-tracked during authoring            | Interview | 2026-12-18 |
 | D13 | Anchor bake             | Tracked anchor flattened to a constant (the offset) within the span                           | Listener absorbs the anchor's motion                                      | Interview | 2026-12-17 |
-| D14 | Drift                   | Envelope fingerprint + warn + explicit re-import                                              | Hand-edits between bakes                                                  | Interview | 2026-12-17 |
+| D14 | Drift                   | ~~Envelope fingerprint + warn + re-import~~ — REMOVED (no snapshot to drift from)            | Obsolete with the live world-path model                                   | Interview | 2026-12-18 |
 | D15 | Listener track          | Dedicated dearVR-marker track holds listener X/Y/Z                                            | Listener is first-class, visible, editable                                 | Interview | 2026-12-17 |
 | D16 | Tracking toggle         | Tool-side flag; consequence materialized in the listener track                                 | Reaper has no "tracking" concept                                          | Interview | 2026-12-17 |
 | D17 | Security                | Accept write-back risks (single machine); memorialize in issue                                 | Same posture as read-only; revisit for wider release                       | Red Team  | 2026-12-17 |
@@ -293,7 +298,7 @@ shows the time and unwinds trails on discontinuity.
 | D45 | Status timeline         | Each object carries time-stamped status segments (fixed/dynamic/tracked-single); authored at the playhead | Tracking must be automatable: track for a period, break, track others          | Interview | 2026-12-18 |
 | D46 | Default status          | New objects default to **dynamic** (dearVR automation is the source of truth)                           | Fixed/tracked require an explicit capture action                              | Interview | 2026-12-18 |
 | D47 | Tracked offset capture  | "Tracked" auto-captures the object's current listener-relative position (its dearVR) as the offset     | Lock it where it already is, then move it with the listener                   | Interview | 2026-12-18 |
-| D48 | World-path capture      | "Fixed" captures the object's full dearVR envelope as its world path (listener-at-origin)              | Fixed objects may move in the world, not just pin                              | Interview | 2026-12-18 |
+| D48 | Fixed = live world path | A fixed object's world path is its LIVE dearVR envelope; NO capture/snapshot — tracked live in the viewer | Fixed objects move in the world and must stay live-tracked while authoring | Interview | 2026-12-18 |
 | D49 | Listener facing         | Facing is a timeline of velocity / look-at segments; look-at locks onto a fixed object (arc shots)      | Movement is a poor facing indicator; a camera can strafe/rail/crane while facing elsewhere | Interview | 2026-12-18 |
 
 ---
@@ -327,7 +332,7 @@ shows the time and unwinds trails on discontinuity.
 [8] Listener track support (DearVR marker) + tracking toggle freeze semantics
                │
                ▼
-[9] Drift detection + re-import; decimation; robustness tests (NaN, mid-bake abort, teleport)
+[9] Decimation; robustness tests (NaN, mid-bake abort, teleport)
 ```
 
 **Build order rationale:** [1] de-risks the two Reaper/dearVR API assumptions. [2] is the source of

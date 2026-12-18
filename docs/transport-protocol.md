@@ -110,13 +110,11 @@ the last one it handled (replay/out-of-order protection, D21).
 ```json
 { "commandId": 7, "type": "bake", "payload": { "objects": { "<stableId>": [[x,y,z], ...] } }, "ts": 1734451200000 }
 { "commandId": 8, "type": "set-scene-config", "payload": { "json": "{\"<stableId>\":{\"status\":\"tracked-single\",\"offset\":{...}}}" }, "ts": 1734451200000 }
-{ "commandId": 9, "type": "re-import", "payload": {} }
 ```
 
 - `bake` — apply per-object point lists to the X/Y/Z envelopes (bridge write-back).
 - `set-scene-config` — write the scene config (per-object status + offset, as a JSON string) into the
   SceneCoordinator VST's `vst_chunk` state.
-- `re-import` — re-read current Reaper automation into the scene model.
 
 ## 7. Ordering, staleness & sanitization
 

@@ -17,7 +17,7 @@ const sm = new SceneModel(file);
 sm.setSegments('{guid1}', [
   { t: 0, status: 'dynamic' },
   { t: 10, status: 'tracked-single', offset: { x: 0.5, y: 0.5, z: 0.7 } },
-  { t: 20, status: 'fixed', world: [{ t: 20, x: 0.5, y: 0.5, z: 0.5 }, { t: 25, x: 0.6, y: 0.5, z: 0.5 }] }
+  { t: 20, status: 'fixed' }
 ]);
 sm.setFingerprint('{guid1}', 'abc123');
 sm.setProjectFingerprint('proj-hash');
@@ -33,7 +33,7 @@ const rTracked = sm2.resolve('{guid1}', 15);
 const rFixed = sm2.resolve('{guid1}', 22);
 check('dynamic at t=5', rDynamic.status === 'dynamic');
 check('tracked at t=15', rTracked.status === 'tracked-single' && Math.abs(rTracked.offset.z - 0.7) < 1e-6);
-check('fixed at t=22 (world path)', rFixed.status === 'fixed' && rFixed.world.length === 2);
+check('fixed at t=22', rFixed.status === 'fixed');
 
 check('offset sanitized', (() => { sm2.updateSegmentOffset('{guid1}', 15, { x: 5, y: -1, z: 0.5 }); const o = sm2.resolve('{guid1}', 15).offset; return o.x === 1 && o.y === 0; })());
 

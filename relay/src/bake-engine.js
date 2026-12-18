@@ -6,13 +6,15 @@
 //   dearVR_i(t) = R_listener(t)⁻¹ · ( world_i(t) − P_listener(t) )
 //
 // The listener path P_listener(t) is AUTHORED on the Listener track (its dearVR
-// X/Y/Z automation). The listener FACES its direction of motion (velocity-derived).
-// This module is the SINGLE transform implementation (the viewer preview and the
-// bridge commit both use its output), so preview == commit.
+// X/Y/Z automation). Facing follows the listener's FACING TIMELINE (velocity or
+// look-at). This module is the SINGLE transform implementation (the viewer
+// preview and the bridge commit both use its output), so preview == commit.
 //
 // Per-object status (spec §3):
-//   - fixed          : world pinned  -> dearVR = R⁻¹·(world − P) + center
-//   - dynamic        : authored, free -> no bake (untouched)
+//   - fixed          : world-anchored — its LIVE dearVR envelope IS its world
+//                      path (authored with the listener at the origin)
+//                      -> dearVR = R⁻¹·(world − P)
+//   - dynamic        : listener-relative -> no bake (untouched)
 //   - tracked-single : bound to listener at a listener-local offset -> dearVR = offset (constant)
 //
 // All coordinates are normalized 0–1 (center 0.5), matching DearVR.
@@ -85,12 +87,14 @@ function velocityFacing(path, t, lastFacing) {
 }
 
 // Listener facing at time t, per the listener's FACING TIMELINE:
-//   - 'look-at'  : face a fixed target object (arc shots) — its world position at t.
+//   - 'look-at'  : face a fixed target object (arc shots) — its world position at t
+//                  (a fixed target's world path is its live dearVR envelope, in objectPaths).
 //   - 'velocity' : face the direction of motion (fallback).
-function resolveFacing(sceneModel, listenerPath, t, lastFacing) {
+function resolveFacing(sceneModel, listenerPath, t, lastFacing, objectPaths) {
   const cfg = sceneModel.facingAt(t);
   if (cfg.mode === 'look-at' && cfg.target) {
-    const targetWorld = sceneModel.resolve(cfg.target, t).world;
+    const r = sceneModel.resolve(cfg.target, t);
+    const targetWorld = (r.status === 'fixed' && objectPaths) ? objectPaths[cfg.target] : null;
     const tp = samplePath(targetWorld, t);
     const lp = samplePath(listenerPath, t);
     if (tp && lp) {
@@ -148,22 +152,24 @@ function decimate(points, tol) {
 
 // ---- main bake ----
 // listenerPath: [{t,x,y,z}...] — the authored Listener track path (time-varying).
+// objectPaths:  { id: [{t,x,y,z}...] } — each object's LIVE dearVR envelope (a
+//               fixed object's world path; read from Reaper at bake time).
 // startTime: when set, the bake only writes from this time forward (the listener
 // path and world grid are truncated to t >= startTime; earlier automation is left
 // untouched in the project).
-function bake(sceneModel, listenerPath, tolerance, startTime) {
+function bake(sceneModel, listenerPath, objectPaths, tolerance, startTime) {
   const tol = tolerance || TOLERANCE;
   const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
   let path = listenerPath || null;
   if (path && st !== null) path = path.filter((k) => k.t >= st - 1e-9);
   const objects = {};
   for (const [id, obj] of Object.entries(sceneModel.data.objects)) {
-    objects[id] = bakeObject(sceneModel, id, obj, path, tol, st);
+    objects[id] = bakeObject(sceneModel, id, obj, path, objectPaths, tol, st);
   }
   return { listenerPath: path || null, objects };
 }
 
-function bakeObject(sceneModel, id, obj, listenerPath, tol, startTime) {
+function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, tol, startTime) {
   const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
   const segments = (obj && obj.segments ? obj.segments : []).slice().sort((a, b) => a.t - b.t);
   const raw = [];
@@ -183,8 +189,9 @@ function bakeObject(sceneModel, id, obj, listenerPath, tol, startTime) {
       continue;
     }
 
-    // fixed: world motion is the source of truth.
-    const world = seg.world || [];
+    // fixed: the object's LIVE dearVR envelope IS its world path (authored with
+    // the listener at the origin). No snapshot — read at bake time.
+    const world = (objectPaths && Array.isArray(objectPaths[id])) ? objectPaths[id] : [];
     if (world.length === 0) continue;
 
     if (!listenerPath || listenerPath.length === 0) {
@@ -219,7 +226,7 @@ function bakeObject(sceneModel, id, obj, listenerPath, tol, startTime) {
       if (!lp) continue;
       const P = [lp.x, lp.y, lp.z];
       if (!isFiniteVec(P)) continue;
-      const frame = resolveFacing(sceneModel, listenerPath, t, lastFacing);
+      const frame = resolveFacing(sceneModel, listenerPath, t, lastFacing, objectPaths);
       lastFacing = frame;
       const dearVR = toListener(frame, P, w);
       if (!isFiniteVec(dearVR)) continue;
@@ -233,21 +240,27 @@ function bakeObject(sceneModel, id, obj, listenerPath, tol, startTime) {
 
 // ---------------------------------------------------------------------------
 // World positions: where each object sits in world space at the CURRENT listener
-// position + facing (for the viewer's World view). Fixed objects show their
-// pinned world position; tracked-single show P + R·offset; dynamic show
-// P + R·(dearVR − center).
+// position + facing (for the viewer's World view). Fixed objects are drawn at
+// their LIVE dearVR (== world, authored at the origin); tracked-single show
+// P + R·offset; dynamic show P + R·(dearVR − center).
 // ---------------------------------------------------------------------------
 function worldPositions(sceneModel, positions, listenerPath, listenerPos, playhead) {
   const P = listenerPos && listenerPos.length === 3 && isFiniteVec(listenerPos) ? listenerPos : null;
   const t = Number.isFinite(playhead) ? playhead : (listenerPath && listenerPath.length ? listenerPath[0].t : 0);
-  const frame = resolveFacing(sceneModel, listenerPath, t, null);
+
+  // Single-point object paths (current live positions) so look-at facing can
+  // resolve a fixed target's world position.
+  const objectPaths = {};
+  for (const [id, o] of Object.entries(positions || {})) {
+    objectPaths[id] = [{ t: 0, x: o.x, y: o.y, z: o.z }];
+  }
+  const frame = resolveFacing(sceneModel, listenerPath, t, null, objectPaths);
 
   const objects = {};
   for (const [id, o] of Object.entries(positions || {})) {
     const r = sceneModel.resolve(id, t);
     if (r.status === 'fixed') {
-      const w = samplePath(r.world, t);
-      objects[id] = w ? { x: w.x, y: w.y, z: w.z } : { x: o.x, y: o.y, z: o.z };
+      objects[id] = { x: o.x, y: o.y, z: o.z }; // live dearVR == world
     } else if (r.status === 'tracked-single') {
       const off = r.offset || { x: 0.5, y: 0.5, z: 0.5 };
       if (P) {

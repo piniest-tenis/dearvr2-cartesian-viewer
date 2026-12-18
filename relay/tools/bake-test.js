@@ -12,6 +12,13 @@ const sm = new SceneModel(path.join(os.tmpdir(), 'dearvr-monitor', 'bake-test.js
 const listenerPath = [];
 for (let t = 0; t <= 10; t += 2) listenerPath.push({ t, x: 0.5 + t * 0.02, y: 0.5, z: 0.5 });
 
+// A fixed object's world path = its LIVE dearVR envelope (read from Reaper at
+// bake time — this is what the relay passes in as objectPaths).
+const objectPaths = {
+  '{A}': [{ t: 4, x: 0.5, y: 0.5, z: 0.5 }],
+  '{B}': [{ t: 0, x: 0.5, y: 0.5, z: 0.5 }, { t: 8, x: 0.7, y: 0.5, z: 0.5 }]
+};
+
 let pass = 0;
 let fail = 0;
 function check(name, cond) {
@@ -23,10 +30,10 @@ function check(name, cond) {
 sm.setSegments('{A}', [
   { t: 0, status: 'dynamic' },
   { t: 2, status: 'tracked-single', offset: { x: 0.5, y: 0.5, z: 0.7 } },
-  { t: 4, status: 'fixed', world: [{ t: 4, x: 0.5, y: 0.5, z: 0.5 }] }
+  { t: 4, status: 'fixed' }
 ]);
 
-const r = bake(sm, listenerPath);
+const r = bake(sm, listenerPath, objectPaths);
 const pts = r.objects['{A}'].points;
 
 // dynamic [0,2) -> no points.
@@ -41,11 +48,9 @@ check('tracked offset Z = 0.7 (constant)', trackedPts.every((p) => Math.abs(p.z 
 const fixedPts = pts.filter((p) => p.t >= 4);
 check('fixed span has points', fixedPts.length > 0);
 
-// World-path motion: fixed segment with a moving world path.
-sm.setSegments('{B}', [
-  { t: 0, status: 'fixed', world: [{ t: 0, x: 0.5, y: 0.5, z: 0.5 }, { t: 8, x: 0.7, y: 0.5, z: 0.5 }] }
-]);
-const rB = bake(sm, listenerPath);
+// World-path motion: a fixed object with a moving live envelope.
+sm.setSegments('{B}', [{ t: 0, status: 'fixed' }]);
+const rB = bake(sm, listenerPath, objectPaths);
 const ptsB = rB.objects['{B}'].points;
 // The fixed object's world moves from x=0.5 to x=0.7; with the listener moving +X,
 // its dearVR should vary (behind the listener on the Z axis as the listener moves).
@@ -53,7 +58,7 @@ check('fixed world path produces varying dearVR', new Set(ptsB.map((p) => p.z.to
 
 // Dynamic-only object -> empty.
 sm.setSegments('{D}', [{ t: 0, status: 'dynamic' }]);
-const rD = bake(sm, listenerPath);
+const rD = bake(sm, listenerPath, objectPaths);
 check('dynamic-only emits no points', rD.objects['{D}'].points.length === 0);
 
 // decimation direct.
