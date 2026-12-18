@@ -128,6 +128,17 @@ function formatCoords(x, y, z) {
   return `${coordToMeters(x)}  ${coordToMeters(y)}  ${coordToMeters(z)}`;
 }
 
+// Scene-space position -> normalized (0..1). x is flipped to match toWorld.
+function sceneToNorm(v) {
+  return { x: -v.x / RANGE + 0.5, y: v.y / RANGE + 0.5, z: v.z / RANGE + 0.5 };
+}
+
+// Scene-space position -> meters label (matches where the pawn actually renders).
+function formatSceneCoords(v) {
+  const n = sceneToNorm(v);
+  return formatCoords(n.x, n.y, n.z);
+}
+
 // ---------------------------------------------------------------------------
 // Custom orbit: yaw (left drag) + full orbit (middle drag) + zoom (wheel)
 // ---------------------------------------------------------------------------
@@ -414,7 +425,6 @@ function updateObject(id, x, y, z, stale, width) {
   if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
 
   obj.dearVR = { x, y, z };
-  obj.coordsEl.textContent = formatCoords(x, y, z);
 
   if (Number.isFinite(width) && width !== obj.width) {
     obj.width = width;
@@ -441,6 +451,7 @@ function reposition(obj) {
   const v = renderVector(obj);
   obj.mesh.position.copy(v);
   placeLabel(obj);
+  obj.coordsEl.textContent = formatSceneCoords(v); // label matches the rendered pawn
   return v;
 }
 
@@ -804,16 +815,13 @@ function pickHover(clientX, clientY) {
 
 function updateReadout(obj) {
   if (!obj) { readout.classList.add('hidden'); setHover(null); return; }
-  const p = obj.mesh.position;
-  const x = -p.x / RANGE + 0.5; // x flipped to match toWorld
-  const y = p.y / RANGE + 0.5;
-  const z = p.z / RANGE + 0.5;
+  const n = sceneToNorm(obj.mesh.position);
   readoutLabel.textContent = obj.nameEl.textContent;
   readoutCoords.innerHTML =
-    `X&nbsp; ${coordToMeters(x)}<br>` +
-    `Y&nbsp; ${coordToMeters(y)}<br>` +
-    `Z&nbsp; ${coordToMeters(z)}<br>` +
-    `dist ${formatMeters(normDistance(x, y, z) * DISTANCE_SCALE)}m`;
+    `X&nbsp; ${coordToMeters(n.x)}<br>` +
+    `Y&nbsp; ${coordToMeters(n.y)}<br>` +
+    `Z&nbsp; ${coordToMeters(n.z)}<br>` +
+    `dist ${formatMeters(normDistance(n.x, n.y, n.z) * DISTANCE_SCALE)}m`;
   readout.classList.remove('hidden');
 }
 
@@ -1034,7 +1042,12 @@ function handleBakeStatus(m) {
 function handleSceneReset() {
   worldListener = null;
   listenerForward = null;
-  for (const obj of objects.values()) obj.worldPos = null;
+  for (const obj of objects.values()) {
+    obj.worldPos = null;
+    obj.status = 'dynamic';
+    obj.offset = { x: 0.5, y: 0.5, z: 0.5 };
+    updateLegendStatus(obj.id, 'dynamic');
+  }
   viewMode = 'world';
   viewButtons.forEach((b) => b.classList.toggle('active', b.dataset.view === 'world'));
   selected.clear();
