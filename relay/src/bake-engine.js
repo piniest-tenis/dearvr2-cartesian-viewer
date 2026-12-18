@@ -193,37 +193,6 @@ function bakeObject(id, obj, listenerPath, tol) {
 }
 
 // ---------------------------------------------------------------------------
-// Static preview: dry-run at the CURRENT listener position (no time-varying
-// motion). Returns the dearVR positions each object would be baked to.
-//   sceneModel   : SceneModel instance
-//   positions    : { id: { x, y, z } }  (current dearVR positions, normalized 0-1)
-//   listenerPos  : [x, y, z] or null (the Listener track's current position)
-// Returns { listenerPos, objects: {id: {x,y,z}} }
-// ---------------------------------------------------------------------------
-function previewFromPositions(sceneModel, positions, listenerPos) {
-  const P = listenerPos && listenerPos.length === 3 ? listenerPos : null;
-  // Static preview has no velocity; use an identity-facing frame (world +Z).
-  const frame = frameFromForward([0, 0, 1]);
-
-  const objects = {};
-  for (const [id, o] of Object.entries(positions || {})) {
-    const obj = sceneModel.data.objects[id];
-    const mode = obj ? obj.mode : 'fixed';
-    if (mode === 'dynamic') continue; // unchanged — no ghost
-    if (mode === 'tracked-single') {
-      const off = obj.offset || { x: 0.5, y: 0.5, z: 0.5 };
-      objects[id] = { x: off.x, y: off.y, z: off.z };
-    } else {
-      const world = (obj && obj.world && obj.world.length) ? obj.world[0] : null;
-      if (!world || !P) { objects[id] = { x: o.x, y: o.y, z: o.z }; continue; }
-      const d = toListener(frame, P, [world.x, world.y, world.z]);
-      objects[id] = { x: d[0], y: d[1], z: d[2] };
-    }
-  }
-  return { listenerPos: P, objects };
-}
-
-// ---------------------------------------------------------------------------
 // World positions: where each object sits in world space at the CURRENT listener
 // position + facing (for the viewer's World view). Fixed objects show their
 // pinned world position; tracked-single show P + R·offset; dynamic show
@@ -282,6 +251,6 @@ function detectTeleport(path, threshold) {
 }
 
 module.exports = {
-  bake, bakeObject, previewFromPositions, worldPositions, detectTeleport,
+  bake, bakeObject, worldPositions, detectTeleport,
   frameFromForward, velocityFacing, toListener, listenerToWorld, samplePath, decimate, TOLERANCE
 };

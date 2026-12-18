@@ -12,7 +12,7 @@ const { State } = require('./state');
 const { Config } = require('./config');
 const { SceneModel } = require('./scene-model');
 const { CommandChannel } = require('./command-channel');
-const { previewFromPositions, worldPositions, bake } = require('./bake-engine');
+const { worldPositions, bake } = require('./bake-engine');
 const { sanitizeInt } = require('./util');
 
 // --- CLI args ---
@@ -87,8 +87,8 @@ function broadcast(obj) {
   for (const ws of clients) send(ws, obj);
 }
 
-// Compute the dry-run preview (dearVR bake result + world-space positions) from
-// current positions + scene model.
+// Compute the world-space positions + listener facing from current positions +
+// scene model (drives the viewer's World view).
 function broadcastPreview() {
   const positions = {};
   for (const [id, o] of state.objects) positions[id] = { x: o.x, y: o.y, z: o.z };
@@ -96,13 +96,11 @@ function broadcastPreview() {
   const listenerPos = listener ? [listener.x, listener.y, listener.z] : null;
   const listenerPath = listener && listener.path && listener.path.length ? listener.path : null;
   const playhead = state.bridge.playhead;
-  const preview = previewFromPositions(sceneModel, positions, listenerPos);
   const world = worldPositions(sceneModel, positions, listenerPath, listenerPos, playhead);
   broadcast({
     type: 'preview',
     listenerPos,
     listenerForward: world.listenerForward,
-    objects: preview.objects,
     worldObjects: world.objects
   });
 }

@@ -438,9 +438,8 @@ function removeObject(id) {
 }
 
 // ---------------------------------------------------------------------------
-// Listener marker + ghost markers
+// Listener marker
 // ---------------------------------------------------------------------------
-const ghosts = new Map(); // id -> ghost mesh (preview position)
 
 // World / Listener view (D35/D36). World = listener moves, objects fixed.
 let viewMode = 'world';
@@ -513,35 +512,6 @@ function applyView() {
     // DearVR/listener view: listener at the origin, facing +Z.
     positionListenerMarker(0.5, 0.5, 0.5);
     orientListener(null);
-  }
-}
-
-function makeGhost() {
-  const ghost = new THREE.Mesh(
-    new THREE.SphereGeometry(MARKER_R * 1.4, 12, 8),
-    new THREE.MeshBasicMaterial({ color: 0x4da3ff, wireframe: true, transparent: true, opacity: 0.65 })
-  );
-  scene.add(ghost);
-  return ghost;
-}
-
-function removeGhost(id) {
-  const g = ghosts.get(id);
-  if (g) { scene.remove(g); g.geometry.dispose(); g.material.dispose(); ghosts.delete(id); }
-}
-
-function updateGhosts(preview) {
-  const hasObjects = preview.objects && Object.keys(preview.objects).length > 0;
-  for (const id of [...ghosts.keys()]) {
-    if (!hasObjects || !preview.objects || !(id in preview.objects)) removeGhost(id);
-  }
-  if (!hasObjects) return;
-  for (const [id, pos] of Object.entries(preview.objects || {})) {
-    const obj = objects.get(id);
-    let g = ghosts.get(id);
-    if (!g) { g = makeGhost(); ghosts.set(id, g); }
-    g.position.copy(toWorld(pos.x, pos.y, pos.z));
-    g.visible = !(obj && obj.hidden);
   }
 }
 
@@ -979,7 +949,6 @@ function handlePreview(m) {
     const w = wmap[obj.id];
     obj.worldPos = w ? { x: w.x, y: w.y, z: w.z } : null;
   }
-  updateGhosts(m);
   applyView();
 }
 
@@ -993,7 +962,6 @@ function handleSceneReset() {
   for (const obj of objects.values()) obj.worldPos = null;
   viewMode = 'world';
   viewButtons.forEach((b) => b.classList.toggle('active', b.dataset.view === 'world'));
-  for (const id of [...ghosts.keys()]) removeGhost(id);
   selected.clear();
   updateSelectionUI();
   applyView();
