@@ -185,7 +185,7 @@ function queueUpdate(id) {
   if (!o) return;
   for (const ws of clients) {
     if (ws.readyState !== 1) continue;
-    ws.__pending.set(id, { type: 'update', id, x: o.x, y: o.y, z: o.z, width: o.width, seq: o.seq, stale: o.stale });
+    ws.__pending.set(id, { type: 'update', id, x: o.x, y: o.y, z: o.z, width: o.width, seq: o.seq, stale: o.stale, speaking: o.speaking });
   }
 }
 
@@ -253,7 +253,8 @@ wss.on('connection', (ws) => {
       const listenerPath = state.listener && state.listener.path && state.listener.path.length
         ? state.listener.path
         : (state.listener ? [{ t: 0, x: state.listener.x, y: state.listener.y, z: state.listener.z }] : null);
-      const result = bake(sceneModel, listenerPath);
+      const startTime = msg.fromPlayhead ? state.bridge.playhead : null;
+      const result = bake(sceneModel, listenerPath, null, startTime);
       const objects = {};
       for (const [id, o] of Object.entries(result.objects)) {
         if (o.points && o.points.length) objects[id] = o.points;

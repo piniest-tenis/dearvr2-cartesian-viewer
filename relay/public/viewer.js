@@ -59,18 +59,28 @@ function makeLabel(text) {
   return el;
 }
 
-// Two-line label: name + live coordinates.
+// Two-line label: name + live coordinates, styled as a button with a tail.
 function makeObjectLabel(name) {
+  const wrap = document.createElement('div');
+  wrap.className = 'object-label-wrap';
   const el = document.createElement('div');
   el.className = 'object-label';
-  const nameEl = document.createElement('div');
+  const titleRow = document.createElement('div');
+  titleRow.className = 'label-title';
+  const icon = document.createElement('span');
+  icon.className = 'speaker-icon';
+  icon.textContent = '🔊';
+  icon.style.display = 'none';
+  const nameEl = document.createElement('span');
   nameEl.className = 'label-name';
   nameEl.textContent = name;
+  titleRow.append(icon, nameEl);
   const coordsEl = document.createElement('div');
   coordsEl.className = 'label-coords';
   coordsEl.textContent = '';
-  el.append(nameEl, coordsEl);
-  return { el, nameEl, coordsEl };
+  el.append(titleRow, coordsEl);
+  wrap.appendChild(el);
+  return { wrap, el, nameEl, coordsEl, icon };
 }
 
 const listenerGroup = new THREE.Group();
@@ -93,7 +103,7 @@ scene.add(listenerGroup);
 // Coordinate mapping
 // ---------------------------------------------------------------------------
 function toWorld(x, y, z) {
-  return new THREE.Vector3((x - 0.5) * RANGE, (y - 0.5) * RANGE, (z - 0.5) * RANGE);
+  return new THREE.Vector3(-(x - 0.5) * RANGE, (y - 0.5) * RANGE, (z - 0.5) * RANGE);
 }
 
 function normDistance(x, y, z) {
@@ -315,6 +325,10 @@ function setStale(obj, stale) {
   if (it) it.li.classList.toggle('legend-stale', stale);
 }
 
+function setSpeaking(obj, speaking) {
+  if (obj.icon) obj.icon.style.display = speaking ? 'inline' : 'none';
+}
+
 function placeLabel(obj) {
   obj.label.position.set(
     obj.mesh.position.x,
@@ -362,15 +376,15 @@ function addObject(id, data) {
   glow.visible = false;
   root.add(glow);
 
-  const { el: labelEl, nameEl, coordsEl } = makeObjectLabel(data.label || id);
+  const { wrap, el: labelEl, nameEl, coordsEl, icon } = makeObjectLabel(data.label || id);
   coordsEl.textContent = formatCoords(data.x, data.y, data.z);
-  const label = new CSS2DObject(labelEl);
+  const label = new CSS2DObject(wrap);
 
   const trail = makeTrail(color);
 
   const obj = {
     id, mesh: root, shape: shape.group, meshes: shape.meshes, materials: shape.materials,
-    label, labelEl, nameEl, coordsEl, trail, color, glow, display,
+    label, labelEl, nameEl, coordsEl, icon, trail, color, glow, display,
     history: [{ p: world.clone(), t: performance.now() }],
     status: data.status || 'fixed',
     offset: data.offset || { x: 0.5, y: 0.5, z: 0.5 },
@@ -389,6 +403,7 @@ function addObject(id, data) {
   applyWidth(obj);
   applyHidden(obj);
   setStale(obj, !!data.stale);
+  setSpeaking(obj, !!data.speaking);
   pushTrail(obj);
   return obj;
 }
@@ -494,7 +509,7 @@ function positionListenerMarker(x, y, z) {
 
 function orientListener(forward) {
   if (forward && forward.length === 3) {
-    const fwd = new THREE.Vector3(forward[0], forward[1], forward[2]);
+    const fwd = new THREE.Vector3(-forward[0], forward[1], forward[2]); // x flipped to match toWorld
     if (fwd.lengthSq() > 1e-9) {
       listenerGroup.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), fwd.normalize());
       return;
@@ -603,9 +618,10 @@ offsetY.addEventListener('input', onOffsetChange);
 offsetZ.addEventListener('input', onOffsetChange);
 
 const applyBtn = document.getElementById('apply-btn');
+const fromPlayheadEl = document.getElementById('from-playhead');
 const bakeStatus = document.getElementById('bake-status');
 applyBtn.addEventListener('click', () => {
-  sendWs({ type: 'apply' });
+  sendWs({ type: 'apply', fromPlayhead: fromPlayheadEl.checked });
   bakeStatus.textContent = 'bake written — run dearvr-writeback.lua in Reaper';
 });
 
@@ -755,7 +771,7 @@ function pickHover(clientX, clientY) {
 function updateReadout(obj) {
   if (!obj) { readout.classList.add('hidden'); setHover(null); return; }
   const p = obj.mesh.position;
-  const x = p.x / RANGE + 0.5;
+  const x = -p.x / RANGE + 0.5; // x flipped to match toWorld
   const y = p.y / RANGE + 0.5;
   const z = p.z / RANGE + 0.5;
   readoutLabel.textContent = obj.nameEl.textContent;
@@ -844,6 +860,7 @@ function handleSnapshot(m) {
       if (data.label !== undefined && obj.nameEl.textContent !== data.label) obj.nameEl.textContent = data.label;
       obj.hidden = !!data.hidden;
       applyHidden(obj);
+      if (data.speaking !== undefined) setSpeaking(obj, !!data.speaking);
       if (data.display !== undefined && data.display !== obj.display) {
         setObjectDisplay(obj, data.display);
         updateLegendDisplay(id, data.display);
@@ -864,7 +881,13 @@ function handleSnapshot(m) {
 }
 
 function handleUpdate(m) {
-  if (m && m.id) updateObject(m.id, m.x, m.y, m.z, m.stale, m.width);
+  if (m && m.id) {
+    updateObject(m.id, m.x, m.y, m.z, m.stale, m.width);
+    if (m.speaking !== undefined) {
+      const obj = objects.get(m.id);
+      if (obj) setSpeaking(obj, !!m.speaking);
+    }
+  }
 }
 
 function handleObject(m) {
@@ -1062,6 +1085,44 @@ window.addEventListener('resize', () => {
 updateCamera();
 connect();
 
+// Prevent label overlap: measure screen rects and stack labels upward.
+let lastLabelLayout = 0;
+const LABEL_GAP = 4; // px gap between stacked labels
+
+function layoutLabels() {
+  const now = performance.now();
+  if (now - lastLabelLayout < 120) return; // ~8 Hz
+  lastLabelLayout = now;
+
+  const items = [];
+  for (const obj of objects.values()) {
+    if (obj.hidden || !obj.labelEl) continue;
+    obj.labelEl.style.transform = 'translate(-50%, 0)'; // reset to natural position
+    const r = obj.labelEl.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    items.push({ obj, left: r.left, right: r.right, top: r.top, height: r.height });
+  }
+
+  items.sort((a, b) => a.top - b.top);
+
+  const placed = [];
+  for (const it of items) {
+    let top = it.top;
+    for (const p of placed) {
+      if (it.left < p.right && it.right > p.left) { // horizontal overlap
+        if (top < p.top + p.height + LABEL_GAP && top + it.height > p.top) { // vertical overlap
+          top = Math.min(top, p.top - it.height - LABEL_GAP); // push up
+        }
+      }
+    }
+    const dy = top - it.top;
+    it.obj.labelEl.style.transform = dy < -0.5
+      ? 'translate(-50%, ' + dy.toFixed(1) + 'px)'
+      : 'translate(-50%, 0)';
+    placed.push({ ...it, top });
+  }
+}
+
 function animate() {
   requestAnimationFrame(animate);
   const now = performance.now();
@@ -1072,5 +1133,6 @@ function animate() {
   }
   renderer.render(scene, camera);
   labelRenderer.render(scene, camera);
+  layoutLabels();
 }
 animate();

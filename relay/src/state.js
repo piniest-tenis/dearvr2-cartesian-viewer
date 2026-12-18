@@ -33,6 +33,7 @@ class State {
         display: ov.display || 'ball', // 'human' | 'ball' | 'x'
         mode: 0, // Coordinate System flag
         width: 0, // Stereo Width (0..1)
+        speaking: 0, // 1 when audible media is under the playhead (bridge-reported)
         x: 0.5, y: 0.5, z: 0.5,
         seq: -1,
         alive: true,
@@ -100,7 +101,7 @@ class State {
     for (const [id, o] of this.objects) {
       objects[id] = {
         label: o.label, color: o.color, hidden: o.hidden, mode: o.mode, display: o.display,
-        x: o.x, y: o.y, z: o.z, width: o.width, stale: o.stale
+        x: o.x, y: o.y, z: o.z, width: o.width, stale: o.stale, speaking: o.speaking
       };
     }
     return { objects, bridge: { ...this.bridge }, listener: this.listener };

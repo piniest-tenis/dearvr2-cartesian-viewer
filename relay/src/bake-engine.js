@@ -131,18 +131,24 @@ function decimate(points, tol) {
 
 // ---- main bake ----
 // listenerPath: [{t,x,y,z}...] — the authored Listener track path (time-varying).
-function bake(sceneModel, listenerPath, tolerance) {
+// startTime: when set, the bake only writes from this time forward (the listener
+// path and world grid are truncated to t >= startTime; earlier automation is left
+// untouched in the project).
+function bake(sceneModel, listenerPath, tolerance, startTime) {
   const tol = tolerance || TOLERANCE;
-  const path = listenerPath || null;
+  const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
+  let path = listenerPath || null;
+  if (path && st !== null) path = path.filter((k) => k.t >= st - 1e-9);
   const objects = {};
   for (const [id, obj] of Object.entries(sceneModel.data.objects)) {
-    objects[id] = bakeObject(id, obj, path, tol);
+    objects[id] = bakeObject(id, obj, path, tol, st);
   }
   return { listenerPath: path || null, objects };
 }
 
-function bakeObject(id, obj, listenerPath, tol) {
+function bakeObject(id, obj, listenerPath, tol, startTime) {
   const mode = obj.mode || 'fixed';
+  const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
 
   // dynamic: authored automation is left untouched.
   if (mode === 'dynamic') return { id, mode, points: [] };
@@ -152,7 +158,7 @@ function bakeObject(id, obj, listenerPath, tol) {
   if (mode === 'tracked-single') {
     const off = obj.offset || { x: 0.5, y: 0.5, z: 0.5 };
     if (!isFiniteVec([off.x, off.y, off.z])) return { id, mode, points: [] };
-    const t0 = (listenerPath && listenerPath.length) ? listenerPath[0].t : 0;
+    const t0 = st !== null ? st : ((listenerPath && listenerPath.length) ? listenerPath[0].t : 0);
     return { id, mode, points: [{ t: t0, x: off.x, y: off.y, z: off.z }] };
   }
 
@@ -162,12 +168,20 @@ function bakeObject(id, obj, listenerPath, tol) {
 
   // No listener motion -> identity transform (dearVR = world).
   if (!listenerPath || listenerPath.length === 0) {
-    return { id, mode, points: world.map((k) => ({ t: k.t, x: k.x, y: k.y, z: k.z })) };
+    let pts = world.map((k) => ({ t: k.t, x: k.x, y: k.y, z: k.z }));
+    if (st !== null) {
+      pts = pts.filter((k) => k.t >= st - 1e-9);
+      if (pts.length === 0) {
+        const w = samplePath(world, st);
+        if (w) pts = [{ t: st, x: w.x, y: w.y, z: w.z }];
+      }
+    }
+    return { id, mode, points: pts };
   }
 
-  // Unified time grid: world keyframes + listener-path keyframes.
+  // Unified time grid: world keyframes + listener-path keyframes (>= startTime).
   const times = new Set();
-  world.forEach((k) => times.add(k.t));
+  world.forEach((k) => { if (st === null || k.t >= st - 1e-9) times.add(k.t); });
   listenerPath.forEach((k) => times.add(k.t));
   const grid = [...times].sort((a, b) => a - b);
 

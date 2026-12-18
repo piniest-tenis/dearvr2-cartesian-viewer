@@ -55,6 +55,12 @@ class FileSource {
       if (obj && o.mode !== undefined) obj.mode = sanitizeInt(o.mode, 0);
       const ok = this.state.update(o.id, o.x, o.y, o.z, o.seq, o.alive === undefined ? 1 : sanitizeInt(o.alive, 1), o.width);
       if (ok) changed.push(o.id);
+      // "speaking" flag (audible media under the playhead).
+      const sp = this.state.objects.get(o.id);
+      if (sp && o.speaking !== undefined) {
+        const s = sanitizeInt(o.speaking, 0);
+        if (sp.speaking !== s) { sp.speaking = s; if (!ok) changed.push(o.id); }
+      }
     }
 
     // Listener marker track (optional; a DearVR instance on a "Listener"-named track).

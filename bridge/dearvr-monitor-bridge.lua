@@ -105,6 +105,45 @@ local function read_listener_path(track, fx)
   return path
 end
 
+-- Returns 1 when the track has a media item under the playhead whose peak
+-- amplitude (in a ~0.5 s window around the playhead) exceeds -40 dBFS.
+local SPEAK_THRESHOLD = 0.01  -- -40 dBFS, linear
+local function item_speaking(track, playhead)
+  if not track or not reaper.ValidatePtr2(0, track, "MediaTrack*") then return 0 end
+  local n = reaper.CountTrackMediaItems(track)
+  for i = 0, n - 1 do
+    local item = reaper.GetTrackMediaItem(track, i)
+    if item then
+      local pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION")
+      local len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH")
+      if playhead >= pos and playhead < pos + len then
+        local take = reaper.GetActiveTake(item)
+        if take then
+          local ok, peak = pcall(function()
+            local peakrate = 200
+            local rel = playhead - pos
+            local starttime = rel - 0.25
+            if starttime < 0 then starttime = 0 end
+            local num = 100
+            local buf = reaper.new_array(num)
+            local ret = reaper.GetMediaItemTake_Peaks(take, peakrate, starttime, 1, num, 0, buf)
+            if not ret or ret <= 0 then return 0 end
+            local t = buf.table()
+            local maxp = 0
+            for j = 1, #t do
+              local v = t[j]
+              if type(v) == "number" and v > maxp then maxp = v end
+            end
+            return maxp
+          end)
+          if ok and peak and peak > SPEAK_THRESHOLD then return 1 end
+        end
+      end
+    end
+  end
+  return 0
+end
+
 ------------------------------------------------------------------ discovery
 local instances = {}               -- { track, fx, id, label, json }
 local listener = nil               -- { track, fx, id, label, path } (the "Listener" marker track)
@@ -219,8 +258,10 @@ end
 ------------------------------------------------------------------ main loop
 local last_rescan, last_tick, last_write = -9, -9, -9
 local last_command_poll = -9
+local last_speaking_refresh = -9
 local last_body = nil
 local scene_config = nil          -- cached JSON (the VST's config, read on rescan)
+local speaking = {}               -- id -> 1/0 (media item audible under the playhead)
 
 reaper.ShowConsoleMsg("dearVR monitor: bridge running -> " .. FILE_PATH .. "\n")
 
@@ -243,10 +284,23 @@ local function tick()
       poll_command()
     end
 
+    -- Refresh per-object "speaking" flags (media amplitude under the playhead).
+    local playhead = reaper.GetPlayPosition()
+    if now - last_speaking_refresh >= HEARTBEAT_SEC then
+      last_speaking_refresh = now
+      for _, inst in ipairs(instances) do
+        if reaper.ValidatePtr2(0, inst.track, "MediaTrack*") then
+          speaking[inst.id] = item_speaking(inst.track, playhead)
+        else
+          speaking[inst.id] = 0
+        end
+      end
+    end
+
     local ps = reaper.GetPlayState()
     local transport = (ps == 1 or ps == 5) and 1 or 0
 
-    local parts = { '{"version":"0.1.0","transport":' .. transport .. ',"playhead":' .. fmt(reaper.GetPlayPosition()) .. ',"objects":[' }
+    local parts = { '{"version":"0.1.0","transport":' .. transport .. ',"playhead":' .. fmt(playhead) .. ',"objects":[' }
     local first = true
     for _, inst in ipairs(instances) do
       local valid = reaper.ValidatePtr2(0, inst.track, "MediaTrack*")
@@ -262,7 +316,8 @@ local function tick()
       if not first then parts[#parts + 1] = "," end
       first = false
       parts[#parts + 1] = inst.json .. mode .. ',"x":' .. fmt(x) .. ',"y":' .. fmt(y) ..
-        ',"z":' .. fmt(z) .. ',"width":' .. fmt(w) .. ',"alive":' .. alive .. '}'
+        ',"z":' .. fmt(z) .. ',"width":' .. fmt(w) .. ',"alive":' .. alive ..
+        ',"speaking":' .. (speaking[inst.id] or 0) .. '}'
     end
     parts[#parts + 1] = ']'
     if listener and reaper.ValidatePtr2(0, listener.track, "MediaTrack*") then

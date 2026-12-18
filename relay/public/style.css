@@ -184,18 +184,41 @@ html, body {
 #listener .row input[type="range"]:disabled { opacity: 0.35; }
 #listener .hint { font-size: 10px; color: var(--dim); margin-top: 6px; line-height: 1.4; }
 
-/* --- object labels --- */
+/* --- object labels (skeuomorphic button with a tail) --- */
+.object-label-wrap { width: 0; height: 0; }
 .object-label {
-  color: #fff;
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  transform: translate(-50%, 0);
+  color: #eef3f8;
   font-size: 11px;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
   white-space: nowrap;
   pointer-events: none;
   text-align: center;
   line-height: 1.25;
+  background: linear-gradient(180deg, #2c3848, #1b2431);
+  border: 1px solid #42526a;
+  border-radius: 5px;
+  padding: 3px 8px 4px;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
+.object-label::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-top: 6px solid #1b2431;
+}
+.object-label .label-title { display: flex; align-items: center; gap: 3px; justify-content: center; }
 .object-label .label-name { font-weight: 600; }
 .object-label .label-coords { font-size: 9px; color: #9fb2c4; }
+.speaker-icon { font-size: 10px; line-height: 1; }
 .stale-label { opacity: 0.45; }
 
 /* --- controls hint --- */
