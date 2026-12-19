@@ -111,7 +111,7 @@ end
 -- The listener has no audio, so pan/width are free for this. Both are linear
 -- (-1..+1), so normalize with (raw + 1) / 2 (unlike the logarithmic volume).
 local function read_yaw_path(track)
-  local env = reaper.GetTrackEnvelope(track, 1)  -- 1 = pan envelope
+  local env = reaper.GetTrackEnvelopeByName(track, "Pan") or reaper.GetTrackEnvelope(track, 1)
   local pts = env_points(env)
   local path = {}
   for _, p in ipairs(pts) do
@@ -150,6 +150,15 @@ local function debug_dump_listener(l)
   local dr = reaper.GetMediaTrackInfo_Value(l.track, "D_DUALPANR")
   reaper.ShowConsoleMsg(string.format("[dearvr debug] listener I_PANMODE=%s I_NCHAN=%s DUALPANL=%s DUALPANR=%s\n",
     tostring(pmode), tostring(nchan), tostring(dl), tostring(dr)))
+  for ei = 0, 6 do
+    local env = reaper.GetTrackEnvelope(l.track, ei)
+    if env then
+      local _, envname = reaper.GetEnvelopeName(env, "")
+      reaper.ShowConsoleMsg(string.format("[dearvr debug]   env[%d] = '%s'\n", ei, tostring(envname)))
+    else
+      reaper.ShowConsoleMsg(string.format("[dearvr debug]   env[%d] = nil\n", ei))
+    end
+  end
   local ntracks = reaper.CountTracks(0)
   for ti = 0, ntracks - 1 do
     local tr = reaper.GetTrack(0, ti)
@@ -159,7 +168,7 @@ local function debug_dump_listener(l)
   end
   local cur_pan = reaper.GetMediaTrackInfo_Value(l.track, "D_PAN")
   reaper.ShowConsoleMsg(string.format("[dearvr debug] D_PAN (current knob) = %.4f\n", cur_pan or 0))
-  local pan_env = reaper.GetTrackEnvelope(l.track, 1)
+  local pan_env = reaper.GetTrackEnvelopeByName(l.track, "Pan") or reaper.GetTrackEnvelope(l.track, 1)
   if pan_env then
     local n = reaper.CountEnvelopePoints(pan_env)
     reaper.ShowConsoleMsg("[dearvr debug] PAN env points=" .. n .. "\n")
