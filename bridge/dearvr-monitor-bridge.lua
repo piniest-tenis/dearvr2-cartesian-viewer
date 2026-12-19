@@ -100,7 +100,13 @@ local function read_track_path(track, fx)
     path[#path + 1] = { t = fmt(t), x = fmt(sample_points(px, t)), y = fmt(sample_points(py, t)), z = fmt(sample_points(pz, t)) }
   end
   if #path == 0 then
-    path[#path + 1] = { t = fmt(0), x = fmt(0.5), y = fmt(0.5), z = fmt(0.5) }
+    -- No automation envelope: the object's world position is its LIVE knob value
+    -- (a static position, not the world origin). Reading 0.5/0.5/0.5 here would
+    -- bake every un-automated "fixed" object to the origin.
+    local kx = reaper.TrackFX_GetParamNormalized(track, fx, X_PARAM) or 0.5
+    local ky = reaper.TrackFX_GetParamNormalized(track, fx, Y_PARAM) or 0.5
+    local kz = reaper.TrackFX_GetParamNormalized(track, fx, Z_PARAM) or 0.5
+    path[#path + 1] = { t = fmt(0), x = fmt(kx), y = fmt(ky), z = fmt(kz) }
   end
   return path
 end

@@ -62,5 +62,37 @@ const dec = decimate([
 ], 0.0002);
 check('collinear decimated to 2', dec.length === 2);
 
+// Rotation: a sweeping listener must yield a CURVED path (dense-sampled), not a
+// straight chord between two keyframes.
+const worldC = { '{C}': [{ t: 0, x: 0.5, y: 0.5, z: 0.7 }] };
+const lpathC = [{ t: 0, x: 0.5, y: 0.5, z: 0.5 }, { t: 10, x: 0.5, y: 0.5, z: 0.5 }];
+const yawC = [{ t: 0, v: 0.5 }, { t: 10, v: 1.0 }]; // yaw 0 -> 180 deg
+sm.setStatus('{C}', 'fixed');
+r = bake(sm, lpathC, worldC, yawC, pitchPath);
+const ptsC = r.objects['{C}'].points;
+check('rotating listener yields >2 points (curved)', ptsC.length > 2);
+check('rotation respected (x varies)', new Set(ptsC.map((p) => p.x.toFixed(3))).size > 1);
+
+// Non-origin static object must not collapse to origin; it is re-expressed
+// relative to the moved listener.
+const worldD = { '{D}': [{ t: 0, x: 0.5, y: 0.5, z: 0.7 }] };
+const lpathD = [{ t: 0, x: 0.5, y: 0.5, z: 0.5 }, { t: 10, x: 0.9, y: 0.5, z: 0.5 }];
+sm.setStatus('{D}', 'fixed');
+r = bake(sm, lpathD, worldD, yawPath, pitchPath);
+const ptsD = r.objects['{D}'].points;
+const lastD = ptsD[ptsD.length - 1];
+check('non-origin static object keeps z=0.7', Math.abs(lastD.z - 0.7) < 0.01);
+check('re-expressed relative to moved listener (x~0.1)', Math.abs(lastD.x - 0.1) < 0.02);
+
+// Time-selection must not drop listener boundary keyframes that fall outside the
+// range (they are needed to interpolate motion within it).
+r = bake(sm, lpathD, worldD, yawPath, pitchPath, null, 2, 6);
+const ptsE = r.objects['{D}'].points;
+const minT = Math.min(...ptsE.map((p) => p.t));
+const maxT = Math.max(...ptsE.map((p) => p.t));
+check('time-selection emits points', ptsE.length > 0);
+check('time-selection points confined to [2,6]', minT >= 2 - 1e-9 && maxT <= 6 + 1e-9);
+check('time-selection captures listener motion (x varies)', new Set(ptsE.map((p) => p.x.toFixed(3))).size > 1);
+
 console.log(fail === 0 ? '\nALL PASS' : `\n${fail} FAILED`);
 process.exit(fail === 0 ? 0 : 1);

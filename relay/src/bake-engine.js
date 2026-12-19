@@ -7,7 +7,7 @@
 //
 // The listener path P_listener(t) is AUTHORED on the Listener track (its dearVR
 // X/Y/Z automation). Orientation is authored on the listener track's PAN (yaw)
-// and VOLUME (pitch) envelopes. This module is the SINGLE transform implementation
+// and WIDTH (pitch) envelopes. This module is the SINGLE transform implementation
 // (the viewer preview and the bridge commit both use its output), so
 // preview == commit.
 //
@@ -19,12 +19,20 @@
 //   - tracked-single : bound to listener at a listener-local offset -> dearVR = offset (constant)
 //
 // All coordinates are normalized 0–1 (center 0.5), matching DearVR.
+//
+// SAMPLING: R⁻¹·(w − P) is nonlinear whenever the listener both moves and
+// rotates, so evaluating only at keyframes and letting Reaper interpolate is
+// wrong (a straight chord between two baked points is not the true curve). The
+// bake therefore dense-samples the transform at SAMPLE_STEP_SEC, then simplifies
+// the result with an error-bounded RDP pass — quick movements produce large
+// deviations and are kept, clean (near-linear) motion collapses to its
+// endpoints. The writeback inserts these points with LINEAR shape (shape 0).
 
-const TOLERANCE = 0.0002; // decimation tolerance in normalized units
+const TOLERANCE = 0.001;        // RDP simplification tolerance, normalized units (~3 cm in a 30 m space)
+const SAMPLE_STEP_SEC = 0.05;   // dense transform sampling interval (50 ms)
 
 // ---- vector helpers ([x,y,z]) ----
 function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
-function add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
 function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 function cross(a, b) {
   return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -64,7 +72,7 @@ function frameFromForward(fwd) {
   return { right, up, forward };
 }
 
-// Listener orientation = yaw (pan) + pitch (volume), both normalized 0-1 with
+// Listener orientation = yaw (pan) + pitch (width), both normalized 0-1 with
 // 0.5 = neutral. yaw: (n-0.5)*360 deg around +Y. pitch: (n-0.5)*180 deg around
 // the local right axis. 0.5/0.5 = forward +Z, level.
 function facingForward(yawNorm, pitchNorm) {
@@ -90,7 +98,7 @@ function sampleScalar(path, t, def) {
   return path[path.length - 1].v;
 }
 
-// Listener orientation frame at time t, from the pan- and volume-encoded paths.
+// Listener orientation frame at time t, from the pan- and width-encoded paths.
 function resolveFacing(yawPath, pitchPath, t) {
   const yaw = sampleScalar(yawPath, t, 0.5);
   const pitch = sampleScalar(pitchPath, t, 0.5);
@@ -98,7 +106,6 @@ function resolveFacing(yawPath, pitchPath, t) {
 }
 
 // world -> listener (inverse transform). dearVR = center + Rᵀ · (world − P).
-// The center [0.5,0.5,0.5] maps the listener-relative offset back to DearVR 0-1 space.
 function toListener(frame, pos, world) {
   const d = sub(world, pos);
   return [
@@ -117,29 +124,54 @@ function listenerToWorld(frame, P, local) {
   ];
 }
 
-// ---- decimation (error-bounded: keep a point if it deviates from the chord) ----
+// ---- decimation (error-bounded RDP) ----
+// Perpendicular distance of point p from the segment a→b, measured in xyz at the
+// time p.t along that segment (i.e. "how far is p from where linear interpolation
+// between the kept endpoints says it should be"). Fast position changes deviate
+// strongly and are kept; near-collinear runs collapse to their endpoints.
 function pointToChordDist(p, a, b) {
-  const ab = sub(b, a);
-  const ap = sub(p, a);
-  const abLen2 = dot(ab, ab);
-  if (abLen2 < 1e-12) return len(ap);
-  const t = Math.max(0, Math.min(1, dot(ap, ab) / abLen2));
-  const closest = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t];
-  return len(sub(p, closest));
+  const span = b.t - a.t;
+  const f = span > 1e-12 ? Math.max(0, Math.min(1, (p.t - a.t) / span)) : 0;
+  const ex = a.x + (b.x - a.x) * f;
+  const ey = a.y + (b.y - a.y) * f;
+  const ez = a.z + (b.z - a.z) * f;
+  return Math.hypot(p.x - ex, p.y - ey, p.z - ez);
 }
 
 function decimate(points, tol) {
-  if (points.length <= 2) return points;
-  const out = [points[0]];
-  for (let i = 1; i < points.length - 1; i++) {
-    const prev = out[out.length - 1];
-    const next = points[i + 1];
-    const dev = pointToChordDist([points[i].x, points[i].y, points[i].z],
-                                 [prev.x, prev.y, prev.z], [next.x, next.y, next.z]);
-    if (dev > tol) out.push(points[i]);
+  if (!points || points.length <= 2) return points;
+  const keep = new Array(points.length).fill(false);
+  keep[0] = keep[points.length - 1] = true;
+  const stack = [[0, points.length - 1]];
+  while (stack.length) {
+    const [lo, hi] = stack.pop();
+    let maxDist = -1, maxIdx = -1;
+    for (let i = lo + 1; i < hi; i++) {
+      const d = pointToChordDist(points[i], points[lo], points[hi]);
+      if (d > maxDist) { maxDist = d; maxIdx = i; }
+    }
+    if (maxDist > tol && maxIdx !== -1) {
+      keep[maxIdx] = true;
+      stack.push([lo, maxIdx], [maxIdx, hi]);
+    }
   }
-  out.push(points[points.length - 1]);
+  const out = [];
+  for (let i = 0; i < points.length; i++) if (keep[i]) out.push(points[i]);
   return out;
+}
+
+// True when the listener never moves or rotates AND sits at the origin: a fixed
+// object's dearVR is already its world position, so no re-expression (and no
+// destructive envelope rewrite) is needed.
+function listenerInertAtOrigin(listenerPath, yawPath, pitchPath) {
+  if (!listenerPath || listenerPath.length === 0) return true;
+  const p0 = listenerPath[0];
+  for (const k of listenerPath) {
+    if (Math.abs(k.x - p0.x) > 1e-9 || Math.abs(k.y - p0.y) > 1e-9 || Math.abs(k.z - p0.z) > 1e-9) return false;
+  }
+  if (Math.abs(p0.x - 0.5) > 1e-9 || Math.abs(p0.y - 0.5) > 1e-9 || Math.abs(p0.z - 0.5) > 1e-9) return false;
+  const neutral = (path) => !path || path.length === 0 || path.every((k) => Math.abs(k.v - 0.5) < 1e-9);
+  return neutral(yawPath) && neutral(pitchPath);
 }
 
 // ---- main bake ----
@@ -147,23 +179,17 @@ function decimate(points, tol) {
 // objectPaths:  { id: [{t,x,y,z}...] } — each object's LIVE dearVR envelope (a
 //               fixed object's world path; read from Reaper at bake time).
 // yawPath:      [{t,v}...] — the listener's yaw (0-1, from its pan envelope).
-// pitchPath:    [{t,v}...] — the listener's pitch (0-1, from its volume envelope).
-// startTime/endTime: when set, the bake only writes within [startTime, endTime]
-// (the listener path and world grid are truncated accordingly; automation
-// outside that range is left untouched).
+// pitchPath:    [{t,v}...] — the listener's pitch (0-1, from its width envelope).
+// startTime/endTime: when set, the bake only writes within [startTime, endTime].
+// The listener path is passed through whole — bakeObject clamps to the range
+// while still sampling the full path (so boundary keyframes remain available).
 function bake(sceneModel, listenerPath, objectPaths, yawPath, pitchPath, tolerance, startTime, endTime) {
   const tol = tolerance || TOLERANCE;
-  const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
-  const et = (endTime === undefined || endTime === null || Number.isNaN(endTime)) ? null : endTime;
-  let path = listenerPath || null;
-  if (path) {
-    path = path.filter((k) => (st === null || k.t >= st - 1e-9) && (et === null || k.t <= et + 1e-9));
-  }
   const objects = {};
   for (const [id, obj] of Object.entries(sceneModel.data.objects)) {
-    objects[id] = bakeObject(sceneModel, id, obj, path, objectPaths, yawPath, pitchPath, tol, st, et);
+    objects[id] = bakeObject(sceneModel, id, obj, listenerPath, objectPaths, yawPath, pitchPath, tol, startTime, endTime);
   }
-  return { listenerPath: path || null, objects };
+  return { listenerPath, objects };
 }
 
 function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, yawPath, pitchPath, tol, startTime, endTime) {
@@ -175,29 +201,39 @@ function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, yawPath, pit
   if (status === 'tracked-single') {
     const off = (obj && obj.offset) || { x: 0.5, y: 0.5, z: 0.5 };
     if (isFiniteVec([off.x, off.y, off.z])) {
-      raw.push({ t: st !== null ? st : 0, x: off.x, y: off.y, z: off.z });
+      const t0 = st !== null ? st : 0;
+      raw.push({ t: t0, x: off.x, y: off.y, z: off.z });
+      if (et !== null && et > t0) raw.push({ t: et, x: off.x, y: off.y, z: off.z });
     }
   } else if (status === 'fixed') {
     // fixed: the object's LIVE dearVR envelope IS its world path (authored with
     // the listener at the origin). No snapshot — read at bake time.
     const world = (objectPaths && Array.isArray(objectPaths[id])) ? objectPaths[id] : [];
-    if (world.length > 0) {
-      if (!listenerPath || listenerPath.length === 0) {
-        // identity transform (no listener motion): dearVR = world.
-        for (const k of world) {
-          if ((st === null || k.t >= st - 1e-9) && (et === null || k.t <= et + 1e-9)) raw.push({ t: k.t, x: k.x, y: k.y, z: k.z });
-        }
-        if (raw.length === 0 && st !== null) {
-          const w0 = samplePath(world, st);
-          if (w0) raw.push({ t: st, x: w0.x, y: w0.y, z: w0.z });
-        }
-      } else {
-        // Time grid over the world + listener keyframes (from startTime onward).
+    if (world.length > 0 && listenerPath && listenerPath.length > 0 && !listenerInertAtOrigin(listenerPath, yawPath, pitchPath)) {
+      // Every breakpoint within [st, et] (listener path, world path, yaw, pitch),
+      // plus the range bounds. Dense-sample between them at SAMPLE_STEP_SEC so the
+      // nonlinear R⁻¹·(w − P) is captured, then decimate.
+      const breakpoints = [];
+      const push = (t) => {
+        if (!Number.isFinite(t)) return;
+        if (st !== null && t < st - 1e-9) return;
+        if (et !== null && t > et + 1e-9) return;
+        breakpoints.push(t);
+      };
+      listenerPath.forEach((k) => push(k.t));
+      world.forEach((k) => push(k.t));
+      (yawPath || []).forEach((k) => push(k.t));
+      (pitchPath || []).forEach((k) => push(k.t));
+      if (st !== null) breakpoints.push(st);
+      if (et !== null) breakpoints.push(et);
+
+      if (breakpoints.length > 0) {
+        const t0 = Math.min(...breakpoints);
+        const t1 = Math.max(...breakpoints);
         const times = new Set();
-        if (st !== null) times.add(st);
-        if (et !== null) times.add(et);
-        world.forEach((k) => { if ((st === null || k.t >= st - 1e-9) && (et === null || k.t <= et + 1e-9)) times.add(k.t); });
-        listenerPath.forEach((k) => { if ((st === null || k.t >= st - 1e-9) && (et === null || k.t <= et + 1e-9)) times.add(k.t); });
+        for (let t = t0; t <= t1 + 1e-9; t += SAMPLE_STEP_SEC) times.add(t);
+        times.add(t1);
+        for (const t of breakpoints) times.add(t);
         const grid = [...times].sort((a, b) => a - b);
 
         for (const t of grid) {
@@ -278,5 +314,5 @@ function detectTeleport(path, threshold) {
 
 module.exports = {
   bake, bakeObject, worldPositions, detectTeleport,
-  frameFromForward, facingForward, sampleScalar, resolveFacing, toListener, listenerToWorld, samplePath, decimate, TOLERANCE
+  frameFromForward, facingForward, sampleScalar, resolveFacing, toListener, listenerToWorld, samplePath, decimate, TOLERANCE, SAMPLE_STEP_SEC
 };

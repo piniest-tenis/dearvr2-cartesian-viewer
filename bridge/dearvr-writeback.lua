@@ -69,8 +69,8 @@ end
 local function reset_env_range(env, t0, t1, value)
   if not env then return end
   reaper.DeleteEnvelopePointRange(env, t0, t1)
-  reaper.InsertEnvelopePoint(env, t0, value, 1, 0, false, true)
-  reaper.InsertEnvelopePoint(env, t1, value, 1, 0, false, true)
+  reaper.InsertEnvelopePoint(env, t0, value, 0, 0, false, true) -- 0 = linear
+  reaper.InsertEnvelopePoint(env, t1, value, 0, 0, false, true) -- 0 = linear
   reaper.Envelope_SortPoints(env)
 end
 
@@ -153,9 +153,9 @@ local function apply_bake(cmd)
         local t = tonumber(pt.t)
         local x, y, z = tonumber(pt.x), tonumber(pt.y), tonumber(pt.z)
         if t and x and y and z then -- nil/JSON-null guard
-          local r1 = reaper.InsertEnvelopePoint(p.envX, t, x, 1, 0, false, true)
-          local r2 = reaper.InsertEnvelopePoint(p.envY, t, y, 1, 0, false, true)
-          local r3 = reaper.InsertEnvelopePoint(p.envZ, t, z, 1, 0, false, true)
+          local r1 = reaper.InsertEnvelopePoint(p.envX, t, x, 0, 0, false, true) -- 0 = linear
+          local r2 = reaper.InsertEnvelopePoint(p.envY, t, y, 0, 0, false, true) -- 0 = linear
+          local r3 = reaper.InsertEnvelopePoint(p.envZ, t, z, 0, 0, false, true) -- 0 = linear
           if not r1 or not r2 or not r3 then
             error("InsertEnvelopePoint failed for " .. p.id .. " at t=" .. tostring(t))
           end

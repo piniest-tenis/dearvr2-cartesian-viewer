@@ -301,6 +301,8 @@ shows the time and unwinds trails on discontinuity.
 | D49 | Listener orientation    | Yaw is authored on the listener track's PAN envelope, pitch on its WIDTH envelope (both 0-1, 0.5 = neutral); the viewer cone reflects it | The listener is a camera: aim it via automation and see it in the viewer | Interview | 2026-12-19 |
 | D50 | Re-bake safeguard       | After a bake, `project.baked` blocks a second Apply until the user undoes (Ctrl-Z) and clicks "I've undone" (`mark-unbaked`), or starts a New Scene | A live world path means a second bake without undo would read baked (listener-relative) output as world and double-transform | Interview | 2026-12-19 |
 | D51 | Listener bake reset     | After baking, zero the listener's position (X/Y/Z -> 0.5), pan (-> center = yaw 0), and width (-> center = pitch 0) over the baked span | The baked objects carry the relative motion; the scene plays from origin | Interview | 2026-12-19 |
+| D52 | Bake sampling + shape   | The transform R⁻¹·(w − P) is dense-sampled every 50 ms across the listener's active span, then simplified with error-bounded RDP (keep a point only where the curve deviates > ~3 cm); writeback inserts points with **linear** shape (0) | R⁻¹·(w−P) is nonlinear while the listener moves AND rotates, so keyframe-only sampling + Reaper interpolation is wrong; linear shape avoids square/hold stepping | Red Team | 2026-12-19 |
+| D53 | Static object world pos | A track with no X/Y/Z automation reads its world position from the live dearVR knob (TrackFX_GetParamNormalized), never the origin 0.5/0.5/0.5 | Static ambience has no envelope; the origin fallback baked every un-automated fixed object to the origin | Red Team | 2026-12-19 |
 
 ---
 
