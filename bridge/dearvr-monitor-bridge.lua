@@ -105,113 +105,18 @@ local function read_track_path(track, fx)
   return path
 end
 
--- Returns 1 when the track has a media item under the playhead whose peak
--- amplitude (in a ~0.5 s window around the playhead) exceeds -40 dBFS.
+-- Returns 1 when the track's live meter peak exceeds -40 dBFS. Track_GetPeakInfo
+-- reads the track's actual output level — its own media plus anything routed in
+-- (folder children, receives/sends) — so this covers both direct items and busses.
 local SPEAK_THRESHOLD = 0.01  -- -40 dBFS, linear
-local function item_speaking(track, playhead)
+local function track_speaking(track)
   if not track or not reaper.ValidatePtr2(0, track, "MediaTrack*") then return 0 end
-  local n = reaper.CountTrackMediaItems(track)
-  for i = 0, n - 1 do
-    local item = reaper.GetTrackMediaItem(track, i)
-    if item then
-      local pos = reaper.GetMediaItemInfo_Value(item, "D_POSITION")
-      local len = reaper.GetMediaItemInfo_Value(item, "D_LENGTH")
-      if playhead >= pos and playhead < pos + len then
-        local take = reaper.GetActiveTake(item)
-        if take then
-          -- GetMediaItemTake_Peaks reads SOURCE-relative time, so account for the
-          -- take's start offset (trimmed/offset items read the right window).
-          local offs = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS") or 0
-          local starttime = offs + (playhead - pos) - 0.25
-          if starttime < offs then starttime = offs end
-          local ok, peak = pcall(function()
-            local peakrate = 200
-            local num = 100
-            local buf = reaper.new_array(num)
-            local ret = reaper.GetMediaItemTake_Peaks(take, peakrate, starttime, 1, num, 0, buf)
-            if not ret or ret <= 0 then return 0 end
-            local t = buf.table()
-            local maxp = 0
-            for j = 1, #t do
-              local v = t[j]
-              if type(v) == "number" and v > maxp then maxp = v end
-            end
-            return maxp
-          end)
-          if ok and peak and peak > SPEAK_THRESHOLD then return 1 end
-        end
-      end
-    end
-  end
-  return 0
-end
-
--- A track "speaks" when its own media is audible under the playhead, OR when
--- audio routed INTO it does: folder children, and tracks sending to it (a bus).
--- Item peaks are memoized per refresh (keyed by track GUID) so a bus subtree is
--- only read once even if several dearVR instances share it.
-local speak_cache = {}
-local function clear_speak_cache()
-  speak_cache = {}
-end
-
-local function item_speaking_cached(track, playhead)
-  local guid = reaper.GetTrackGUID(track)
-  if speak_cache[guid] ~= nil then return speak_cache[guid] end
-  local v = item_speaking(track, playhead)
-  speak_cache[guid] = v
-  return v
-end
-
--- parent GUID -> { child track, ... }, rebuilt on each rescan.
-local children_map = {}
-local function build_children_map()
-  local map = {}
-  local n = reaper.CountTracks(0)
-  for i = 0, n - 1 do
-    local tr = reaper.GetTrack(0, i)
-    local parent = reaper.GetParentTrack(tr)
-    if parent then
-      local pg = reaper.GetTrackGUID(parent)
-      if not map[pg] then map[pg] = {} end
-      map[pg][#map[pg] + 1] = tr
-    end
-  end
-  return map
-end
-
--- Tracks whose audio routes INTO `track`: folder children + sends (receives).
-local function incoming_sources(track)
-  local srcs = {}
-  local tg = reaper.GetTrackGUID(track)
-  for _, child in ipairs(children_map[tg] or {}) do
-    srcs[#srcs + 1] = child
-  end
-  local nrecv = reaper.GetTrackNumSends(track, -1)  -- -1 = receives
-  if nrecv and nrecv > 0 then
-    for i = 0, nrecv - 1 do
-      local src = reaper.GetTrackSendInfo_Value(track, -1, i, "P_SRCTRACK")
-      if src and reaper.ValidatePtr2(0, src, "MediaTrack*") and src ~= track then
-        srcs[#srcs + 1] = src
-      end
-    end
-  end
-  return srcs
-end
-
--- Whether audible audio reaches `track` now: its own media, or transitively any
--- track that routes into it. `visited` (GUIDs) guards against routing cycles.
-local function track_speaking(track, playhead, visited)
-  if not track or not reaper.ValidatePtr2(0, track, "MediaTrack*") then return 0 end
-  visited = visited or {}
-  local guid = reaper.GetTrackGUID(track)
-  if visited[guid] then return 0 end
-  visited[guid] = true
-  if item_speaking_cached(track, playhead) == 1 then return 1 end
-  for _, src in ipairs(incoming_sources(track)) do
-    if track_speaking(src, playhead, visited) == 1 then return 1 end
-  end
-  return 0
+  local pL = reaper.Track_GetPeakInfo(track, 0)
+  local pR = reaper.Track_GetPeakInfo(track, 1)
+  local maxp = 0
+  if type(pL) == "number" and pL > maxp then maxp = pL end
+  if type(pR) == "number" and pR > maxp then maxp = pR end
+  return (maxp > SPEAK_THRESHOLD) and 1 or 0
 end
 
 ------------------------------------------------------------------ discovery
@@ -262,7 +167,6 @@ local function discover()
     -- precompute the static JSON prefix (label/id change only on rescan)
     inst.json = '{"id":"' .. inst.id .. '","label":"' .. json_escape(inst.label) .. '","mode":'
   end
-  children_map = build_children_map()
   return found
 end
 
@@ -360,15 +264,14 @@ local function tick()
       poll_command()
     end
 
-    -- Refresh per-object "speaking" flags (media amplitude under the playhead,
-    -- including audio routed in via sends / folder children).
+    -- Refresh per-object "speaking" flags from each track's live meter peak
+    -- (covers its own media AND anything routed in via sends / folder children).
     local playhead = reaper.GetPlayPosition()
     if now - last_speaking_refresh >= HEARTBEAT_SEC then
       last_speaking_refresh = now
-      clear_speak_cache()
       for _, inst in ipairs(instances) do
         if reaper.ValidatePtr2(0, inst.track, "MediaTrack*") then
-          speaking[inst.id] = track_speaking(inst.track, playhead)
+          speaking[inst.id] = track_speaking(inst.track)
         else
           speaking[inst.id] = 0
         end
