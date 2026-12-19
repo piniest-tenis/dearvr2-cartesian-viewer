@@ -6,9 +6,10 @@
 //   dearVR_i(t) = R_listener(t)⁻¹ · ( world_i(t) − P_listener(t) )
 //
 // The listener path P_listener(t) is AUTHORED on the Listener track (its dearVR
-// X/Y/Z automation). Facing follows the listener's FACING TIMELINE (velocity or
-// look-at). This module is the SINGLE transform implementation (the viewer
-// preview and the bridge commit both use its output), so preview == commit.
+// X/Y/Z automation). Facing is authored on the listener track's VOLUME envelope
+// (0-1 -> 0-360 deg yaw). This module is the SINGLE transform implementation
+// (the viewer preview and the bridge commit both use its output), so
+// preview == commit.
 //
 // Per-object status (spec §3):
 //   - fixed          : world-anchored — its LIVE dearVR envelope IS its world
@@ -63,46 +64,33 @@ function frameFromForward(fwd) {
   return { right, up, forward };
 }
 
-// Listener facing at time t, derived from path velocity. Holds the last facing
-// across degenerate (zero-velocity) stretches; returns null if never resolvable.
-function velocityFacing(path, t, lastFacing) {
-  if (!path || path.length === 0) return lastFacing || null;
-  let prev = null, next = null;
-  for (const k of path) {
-    if (k.t < t) prev = k;
-    else { next = k; break; }
-  }
-  let v;
-  if (prev && next && next.t > prev.t) {
-    v = [(next.x - prev.x) / (next.t - prev.t), (next.y - prev.y) / (next.t - prev.t), (next.z - prev.z) / (next.t - prev.t)];
-  } else if (path.length >= 2) {
-    const a = path[0], b = path[path.length - 1];
-    v = [b.x - a.x, b.y - a.y, b.z - a.z];
-  } else {
-    return lastFacing || null;
-  }
-  const fwd = norm(v);
-  if (len(fwd) < 1e-9) return lastFacing || null;
-  return frameFromForward(fwd);
+// Listener facing comes from the listener track's VOLUME envelope (0-1 ->
+// 0-360 deg yaw around +Y). 0 = +Z (forward), 0.25 = +X (right), 0.5 = -Z
+// (backward), 0.75 = -X (left).
+function facingForward(norm) {
+  const rad = (Number.isFinite(norm) ? norm : 0) * 2 * Math.PI;
+  return [Math.sin(rad), 0, Math.cos(rad)];
 }
 
-// Listener facing at time t, per the listener's FACING TIMELINE:
-//   - 'look-at'  : face a fixed target object (arc shots) — its world position at t
-//                  (a fixed target's world path is its live dearVR envelope, in objectPaths).
-//   - 'velocity' : face the direction of motion (fallback).
-function resolveFacing(sceneModel, listenerPath, t, lastFacing, objectPaths) {
-  const cfg = sceneModel.facingAt(t);
-  if (cfg.mode === 'look-at' && cfg.target) {
-    const r = sceneModel.resolve(cfg.target, t);
-    const targetWorld = (r.status === 'fixed' && objectPaths) ? objectPaths[cfg.target] : null;
-    const tp = samplePath(targetWorld, t);
-    const lp = samplePath(listenerPath, t);
-    if (tp && lp) {
-      const fwd = norm(sub([tp.x, tp.y, tp.z], [lp.x, lp.y, lp.z]));
-      if (len(fwd) > 1e-9) return frameFromForward(fwd);
+// Linear sample of a scalar path {t,v}[] at time t.
+function sampleScalar(path, t, def) {
+  if (!path || path.length === 0) return def === undefined ? 0 : def;
+  if (t <= path[0].t) return path[0].v;
+  if (t >= path[path.length - 1].t) return path[path.length - 1].v;
+  for (let i = 0; i < path.length - 1; i++) {
+    const a = path[i], b = path[i + 1];
+    if (t >= a.t && t <= b.t) {
+      const f = (b.t - a.t) > 1e-12 ? (t - a.t) / (b.t - a.t) : 0;
+      return a.v + (b.v - a.v) * f;
     }
   }
-  return velocityFacing(listenerPath, t, lastFacing) || lastFacing || frameFromForward([0, 0, 1]);
+  return path[path.length - 1].v;
+}
+
+// Listener facing frame at time t, from the volume-encoded facing path.
+function resolveFacing(facingPath, t) {
+  const v = sampleScalar(facingPath, t, 0);
+  return frameFromForward(facingForward(v));
 }
 
 // world -> listener (inverse transform). dearVR = center + Rᵀ · (world − P).
@@ -154,22 +142,23 @@ function decimate(points, tol) {
 // listenerPath: [{t,x,y,z}...] — the authored Listener track path (time-varying).
 // objectPaths:  { id: [{t,x,y,z}...] } — each object's LIVE dearVR envelope (a
 //               fixed object's world path; read from Reaper at bake time).
+// facingPath:   [{t,v}...] — the listener's facing (0-1, from its volume envelope).
 // startTime: when set, the bake only writes from this time forward (the listener
 // path and world grid are truncated to t >= startTime; earlier automation is left
 // untouched in the project).
-function bake(sceneModel, listenerPath, objectPaths, tolerance, startTime) {
+function bake(sceneModel, listenerPath, objectPaths, facingPath, tolerance, startTime) {
   const tol = tolerance || TOLERANCE;
   const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
   let path = listenerPath || null;
   if (path && st !== null) path = path.filter((k) => k.t >= st - 1e-9);
   const objects = {};
   for (const [id, obj] of Object.entries(sceneModel.data.objects)) {
-    objects[id] = bakeObject(sceneModel, id, obj, path, objectPaths, tol, st);
+    objects[id] = bakeObject(sceneModel, id, obj, path, objectPaths, facingPath, tol, st);
   }
   return { listenerPath: path || null, objects };
 }
 
-function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, tol, startTime) {
+function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, facingPath, tol, startTime) {
   const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
   const segments = (obj && obj.segments ? obj.segments : []).slice().sort((a, b) => a.t - b.t);
   const raw = [];
@@ -216,7 +205,6 @@ function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, tol, startTi
     listenerPath.forEach((k) => { if (k.t >= segStart - 1e-9 && (segEnd === Infinity || k.t <= segEnd + 1e-9)) times.add(k.t); });
     const grid = [...times].sort((a, b) => a - b);
 
-    let lastFacing = null;
     for (const t of grid) {
       const wp = samplePath(world, t);
       if (!wp) continue;
@@ -226,8 +214,7 @@ function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, tol, startTi
       if (!lp) continue;
       const P = [lp.x, lp.y, lp.z];
       if (!isFiniteVec(P)) continue;
-      const frame = resolveFacing(sceneModel, listenerPath, t, lastFacing, objectPaths);
-      lastFacing = frame;
+      const frame = resolveFacing(facingPath, t);
       const dearVR = toListener(frame, P, w);
       if (!isFiniteVec(dearVR)) continue;
       raw.push({ t, x: dearVR[0], y: dearVR[1], z: dearVR[2] });
@@ -244,17 +231,10 @@ function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, tol, startTi
 // their LIVE dearVR (== world, authored at the origin); tracked-single show
 // P + R·offset; dynamic show P + R·(dearVR − center).
 // ---------------------------------------------------------------------------
-function worldPositions(sceneModel, positions, listenerPath, listenerPos, playhead) {
+function worldPositions(sceneModel, positions, listenerPath, listenerPos, facingPath, playhead) {
   const P = listenerPos && listenerPos.length === 3 && isFiniteVec(listenerPos) ? listenerPos : null;
   const t = Number.isFinite(playhead) ? playhead : (listenerPath && listenerPath.length ? listenerPath[0].t : 0);
-
-  // Single-point object paths (current live positions) so look-at facing can
-  // resolve a fixed target's world position.
-  const objectPaths = {};
-  for (const [id, o] of Object.entries(positions || {})) {
-    objectPaths[id] = [{ t: 0, x: o.x, y: o.y, z: o.z }];
-  }
-  const frame = resolveFacing(sceneModel, listenerPath, t, null, objectPaths);
+  const frame = resolveFacing(facingPath, t);
 
   const objects = {};
   for (const [id, o] of Object.entries(positions || {})) {
@@ -301,5 +281,5 @@ function detectTeleport(path, threshold) {
 
 module.exports = {
   bake, bakeObject, worldPositions, detectTeleport,
-  frameFromForward, velocityFacing, resolveFacing, toListener, listenerToWorld, samplePath, decimate, TOLERANCE
+  frameFromForward, facingForward, sampleScalar, resolveFacing, toListener, listenerToWorld, samplePath, decimate, TOLERANCE
 };

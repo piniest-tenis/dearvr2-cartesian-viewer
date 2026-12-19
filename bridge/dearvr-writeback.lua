@@ -65,6 +65,32 @@ local function read_command()
   return cmd
 end
 
+-- Reset an envelope to a constant `value` over [t0, t1].
+local function reset_env_range(env, t0, t1, value)
+  if not env then return end
+  reaper.DeleteEnvelopePointRange(env, t0, t1)
+  reaper.InsertEnvelopePoint(env, t0, value, 1, 0, false, true)
+  reaper.InsertEnvelopePoint(env, t1, value, 1, 0, false, true)
+  reaper.Envelope_SortPoints(env)
+end
+
+-- Zero the listener back to center (position -> 0.5, volume -> -60 dB = facing 0)
+-- over the baked span, so the scene plays from origin.
+local function reset_listener(info)
+  if not info or not info.id then return end
+  local tr = find_track_by_guid(info.id)
+  if not tr then error("dearVR writeback: listener track not found (" .. tostring(info.id) .. ")") end
+  local fx = find_dearvr_fx(tr)
+  if not fx then error("dearVR writeback: listener dearVR FX not found") end
+  local t0 = tonumber(info.t0) or 0
+  local t1 = tonumber(info.t1) or t0
+  if t1 <= t0 then return end
+  reset_env_range(reaper.GetFXEnvelope(tr, fx, 4, true), t0, t1, 0.5)
+  reset_env_range(reaper.GetFXEnvelope(tr, fx, 5, true), t0, t1, 0.5)
+  reset_env_range(reaper.GetFXEnvelope(tr, fx, 6, true), t0, t1, 0.5)
+  reset_env_range(reaper.GetTrackEnvelope(tr, 0), t0, t1, -60)
+end
+
 -- ---------- bake ----------
 local function apply_bake(cmd)
   local payload = cmd.payload or {}
@@ -138,6 +164,7 @@ local function apply_bake(cmd)
       reaper.Envelope_SortPoints(p.envY)
       reaper.Envelope_SortPoints(p.envZ)
     end
+    if payload.listener then reset_listener(payload.listener) end
   end, function(err)
     reaper.ShowConsoleMsg("dearVR writeback: " .. tostring(err) .. "\n")
   end)

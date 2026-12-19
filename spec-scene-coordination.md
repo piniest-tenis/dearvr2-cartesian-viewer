@@ -83,9 +83,9 @@ Per-object status, assigned in the viewer (click objects to multi-select, then s
 
 - The listener path is **authored on the Listener track** (its dearVR X/Y/Z automation). There is no
   "listener follows an object" mode — the listener is the source of motion, and objects bind to it.
-- **Facing** follows the listener's **facing timeline** (velocity / look-at, authored at the
-  playhead). Velocity faces the direction of motion; look-at faces a fixed target object (arc shots).
-  Degenerate (zero velocity) falls back to the last facing, then world −Z.
+- **Facing** is authored on the listener track's **volume** envelope (0-1 → 0-360° yaw around +Y).
+  The viewer cone reflects it, so the listener can be aimed at things while building. Facing is not
+  set in the viewer.
 - **Group/centroid tracking is removed** — objects never drive the listener.
 
 ### Listener track
@@ -299,8 +299,9 @@ shows the time and unwinds trails on discontinuity.
 | D46 | Default status          | New objects default to **dynamic** (dearVR automation is the source of truth)                           | Fixed/tracked require an explicit capture action                              | Interview | 2026-12-18 |
 | D47 | Tracked offset capture  | "Tracked" auto-captures the object's current listener-relative position (its dearVR) as the offset     | Lock it where it already is, then move it with the listener                   | Interview | 2026-12-18 |
 | D48 | Fixed = live world path | A fixed object's world path is its LIVE dearVR envelope; NO capture/snapshot — tracked live in the viewer | Fixed objects move in the world and must stay live-tracked while authoring | Interview | 2026-12-18 |
-| D49 | Listener facing         | Facing is a timeline of velocity / look-at segments; look-at locks onto a fixed object (arc shots)      | Movement is a poor facing indicator; a camera can strafe/rail/crane while facing elsewhere | Interview | 2026-12-18 |
+| D49 | Listener facing         | Facing is authored on the listener track's VOLUME envelope (0-1 -> 0-360 deg yaw around +Y); the viewer cone reflects it; no viewer facing tool | The listener is a camera: aim it via automation and see it in the viewer | Interview | 2026-12-19 |
 | D50 | Re-bake safeguard       | After a bake, `project.baked` blocks a second Apply until the user undoes (Ctrl-Z) and clicks "I've undone" (`mark-unbaked`), or starts a New Scene | A live world path means a second bake without undo would read baked (listener-relative) output as world and double-transform | Interview | 2026-12-19 |
+| D51 | Listener bake reset     | After baking, zero the listener's position (X/Y/Z -> 0.5) and volume (facing -> 0) over the baked span        | The baked objects carry the relative motion; the scene plays from origin | Interview | 2026-12-19 |
 
 ---
 

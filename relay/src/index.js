@@ -95,8 +95,9 @@ function broadcastPreview() {
   const listener = state.listener;
   const listenerPos = listener ? [listener.x, listener.y, listener.z] : null;
   const listenerPath = listener && listener.path && listener.path.length ? listener.path : null;
+  const facingPath = listener && listener.facingPath && listener.facingPath.length ? listener.facingPath : null;
   const playhead = state.bridge.playhead;
-  const world = worldPositions(sceneModel, positions, listenerPath, listenerPos, playhead);
+  const world = worldPositions(sceneModel, positions, listenerPath, listenerPos, facingPath, playhead);
   broadcast({
     type: 'preview',
     listenerPos,
@@ -114,14 +115,13 @@ function sceneSnapshot() {
     o.status = r.status;
     o.offset = r.offset;
   }
-  snap.facing = sceneModel.facingAt(t);
   snap.baked = sceneModel.isBaked();
   return snap;
 }
 
-// Build the full scene config (listener facing + per-object status timeline).
+// Build the full scene config (per-object status timeline).
 function buildSceneConfig() {
-  const cfg = { __facing__: sceneModel.data.listener.facing };
+  const cfg = {};
   for (const [id] of state.objects) {
     const obj = sceneModel.data.objects[id];
     cfg[id] = obj ? { segments: obj.segments } : { segments: [{ t: 0, status: 'dynamic' }] };
@@ -136,9 +136,7 @@ function syncSceneConfigToVst() {
 
 // Apply a config read back from the VST (cold-start source of truth).
 function applySceneConfig(cfg) {
-  if (cfg && cfg.__facing__) sceneModel.setFacing(cfg.__facing__);
   for (const [id, c] of Object.entries(cfg || {})) {
-    if (id === '__facing__') continue;
     if (!state.objects.has(id) || !c || typeof c !== 'object') continue;
     if (Array.isArray(c.segments) && c.segments.length) {
       sceneModel.setSegments(id, c.segments);
@@ -218,13 +216,6 @@ wss.on('connection', (ws) => {
         broadcast({ type: 'object-offset', id: msg.id, offset: sceneModel.resolve(msg.id, t).offset });
         broadcastPreview();
       }
-    } else if (msg.type === 'set-listener-facing') {
-      const t = state.bridge.playhead || 0;
-      sceneModel.addFacingSegment(t, msg.mode, msg.target || null);
-      sceneModel.save();
-      syncSceneConfigToVst();
-      broadcast({ type: 'listener-facing', mode: msg.mode, target: msg.target || null });
-      broadcastPreview();
     } else if (msg.type === 'apply') {
       if (sceneModel.isBaked()) {
         log('apply: blocked — scene already baked (undo in Reaper first)');
@@ -233,18 +224,27 @@ wss.on('connection', (ws) => {
         const listenerPath = state.listener && state.listener.path && state.listener.path.length
           ? state.listener.path
           : (state.listener ? [{ t: 0, x: state.listener.x, y: state.listener.y, z: state.listener.z }] : null);
+        const facingPath = state.listener && state.listener.facingPath && state.listener.facingPath.length
+          ? state.listener.facingPath : null;
         // Each object's live dearVR envelope (a fixed object's world path).
         const objectPaths = {};
         for (const [id, o] of state.objects) {
           objectPaths[id] = (o.path && o.path.length) ? o.path : [{ t: 0, x: o.x, y: o.y, z: o.z }];
         }
         const startTime = msg.fromPlayhead ? state.bridge.playhead : null;
-        const result = bake(sceneModel, listenerPath, objectPaths, null, startTime);
+        const result = bake(sceneModel, listenerPath, objectPaths, facingPath, null, startTime);
         const objects = {};
         for (const [id, o] of Object.entries(result.objects)) {
           if (o.points && o.points.length) objects[id] = o.points;
         }
-        const cmd = commandChannel.send('bake', { objects });
+        // After baking, the listener returns to center: zero its position (X/Y/Z
+        // -> 0.5) and volume (facing -> 0) over the baked span.
+        const listener = (state.listener && state.listener.id) ? { id: state.listener.id } : null;
+        if (listener && listenerPath && listenerPath.length) {
+          listener.t0 = listenerPath[0].t;
+          listener.t1 = listenerPath[listenerPath.length - 1].t;
+        }
+        const cmd = commandChannel.send('bake', { objects, listener });
         sceneModel.setBaked(true);
         sceneModel.save();
         log(`apply: ${Object.keys(objects).length} object(s) -> command #${cmd.commandId}`);

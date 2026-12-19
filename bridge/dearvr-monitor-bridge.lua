@@ -105,6 +105,27 @@ local function read_track_path(track, fx)
   return path
 end
 
+-- Listener facing = the listener track's VOLUME envelope, normalized 0-1
+-- (0 = 0 deg, 1 = 360 deg yaw). The listener has no audio, so volume is free.
+local function db_to_norm(db)
+  local n = (db + 60) / 72
+  if n < 0 then return 0 elseif n > 1 then return 1 end
+  return n
+end
+
+local function read_facing_path(track)
+  local env = reaper.GetTrackEnvelope(track, 0)  -- 0 = volume envelope
+  local pts = env_points(env)
+  local path = {}
+  for _, p in ipairs(pts) do
+    path[#path + 1] = { t = fmt(p.t), v = fmt(db_to_norm(p.v)) }
+  end
+  if #path == 0 then
+    path[#path + 1] = { t = fmt(0), v = fmt(0) }
+  end
+  return path
+end
+
 -- Returns 1 when the track's live meter peak exceeds -40 dBFS. Track_GetPeakInfo
 -- reads the track's actual output level — its own media plus anything routed in
 -- (folder children, receives/sends) — so this covers both direct items and busses.
@@ -159,6 +180,7 @@ local function discover()
   if listener then
     -- Read the Listener track's authored automation once per rescan.
     listener.path = read_track_path(listener.track, listener.fx)
+    listener.facingPath = read_facing_path(listener.track)
   end
   -- Read each object's authored automation once per rescan (its world path, used
   -- when the object is captured as "fixed").
@@ -335,6 +357,14 @@ local function tick()
         for i, k in ipairs(listener.path) do
           if i > 1 then parts[#parts + 1] = ',' end
           parts[#parts + 1] = '{"t":' .. k.t .. ',"x":' .. k.x .. ',"y":' .. k.y .. ',"z":' .. k.z .. '}'
+        end
+        parts[#parts + 1] = ']'
+      end
+      if listener.facingPath and #listener.facingPath > 0 then
+        parts[#parts + 1] = ',"facingPath":['
+        for i, k in ipairs(listener.facingPath) do
+          if i > 1 then parts[#parts + 1] = ',' end
+          parts[#parts + 1] = '{"t":' .. k.t .. ',"v":' .. k.v .. '}'
         end
         parts[#parts + 1] = ']'
       end

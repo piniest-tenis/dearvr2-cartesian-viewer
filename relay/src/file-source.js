@@ -93,13 +93,24 @@ class FileSource {
           path.push({ t: k.t, x: px, y: py, z: pz });
         }
       }
+      // Listener facing path (0-1, from the listener track's volume envelope).
+      const facingPath = [];
+      if (Array.isArray(l.facingPath)) {
+        for (const k of l.facingPath) {
+          if (!k || !Number.isFinite(k.t)) continue;
+          const v = sanitize(k.v, 0, 1);
+          if (v === null) continue;
+          facingPath.push({ t: k.t, v });
+        }
+      }
       this.state.listener = {
         id: l.id || null,
         label: l.label || 'Listener',
         x: sx === null ? 0.5 : sx,
         y: sy === null ? 0.5 : sy,
         z: sz === null ? 0.5 : sz,
-        path
+        path,
+        facingPath
       };
     } else {
       this.state.listener = null;
