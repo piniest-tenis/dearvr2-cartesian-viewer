@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 // ---------------------------------------------------------------------------
 // Config
@@ -17,6 +21,12 @@ const DEFAULT_WIDTH = 0.13;
 const DISPLAYS = ['human', 'ball', 'x'];
 const DISTANCE_SCALE = 30;            // meters per normalized unit (label = distance * scale)
 const RING_DISTANCES = [0.1, 0.25, 0.4, 0.5]; // normalized distances for concentric rings
+const BLOOM_THRESHOLD = 0.9;          // luminance above which pixels bloom
+const BLOOM_STRENGTH = 1.0;
+const BLOOM_RADIUS = 0.5;
+const SELECT_EMISSIVE = 0x4da3ff;     // selection glow color (accent)
+const SELECT_EMISSIVE_INTENSITY = 3.0;
+const HOVER_EMISSIVE = 0x335588;      // subtle hover highlight
 
 // ---------------------------------------------------------------------------
 // State
@@ -44,7 +54,17 @@ labelRenderer.domElement.style.top = '0';
 labelRenderer.domElement.style.pointerEvents = 'none';
 container.appendChild(labelRenderer.domElement);
 
-scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+// Post-processing: bloom makes the selection glow (emission, not a mesh).
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(
+  new THREE.Vector2(container.clientWidth, container.clientHeight),
+  BLOOM_STRENGTH, BLOOM_RADIUS, BLOOM_THRESHOLD
+);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
 const dirLight = new THREE.DirectionalLight(0xffffff, 1.4);
 dirLight.position.set(6, 12, 6);
 scene.add(dirLight);
@@ -306,8 +326,28 @@ function setShapeOpacity(obj, opacity) {
   for (const m of obj.materials) { m.opacity = opacity; m.transparent = opacity < 1; }
 }
 
-function setShapeEmissive(obj, hex) {
-  for (const m of obj.materials) if (m.emissive) m.emissive.setHex(hex);
+// Emissive-based selection glow (bloom) + subtle hover highlight. Materials that
+// can't emit ('x' sprite) are brightened past 1.0 instead, which blooms too.
+function applyHighlight(obj) {
+  const isSel = selected.has(obj.id);
+  const isHover = !isSel && hovered === obj;
+  for (const m of obj.materials) {
+    if (m.emissive !== undefined) {
+      if (isSel) {
+        m.emissive.setHex(SELECT_EMISSIVE);
+        m.emissiveIntensity = SELECT_EMISSIVE_INTENSITY;
+      } else if (isHover) {
+        m.emissive.setHex(HOVER_EMISSIVE);
+        m.emissiveIntensity = 1.0;
+      } else {
+        m.emissive.setHex(0x000000);
+        m.emissiveIntensity = 0;
+      }
+    } else if (m.isSpriteMaterial) {
+      if (isSel) m.color.setHex(SELECT_EMISSIVE).multiplyScalar(SELECT_EMISSIVE_INTENSITY);
+      else m.color.copy(obj.color);
+    }
+  }
 }
 
 function setObjectDisplay(obj, display) {
@@ -324,7 +364,7 @@ function setObjectDisplay(obj, display) {
   obj.materials = shape.materials;
   obj.mesh.add(shape.group);
   setShapeOpacity(obj, obj.stale ? STALE_OPACITY : 1.0);
-  if (hovered === obj) setShapeEmissive(obj, 0x335588);
+  applyHighlight(obj);
 }
 
 function setStale(obj, stale) {
@@ -376,17 +416,6 @@ function addObject(id, data) {
   for (const m of shape.meshes) m.userData.id = id;
   root.add(shape.group);
 
-  // Selection glow (faint blue edge glow; child of root so it scales/positions).
-  const glow = new THREE.Mesh(
-    new THREE.SphereGeometry(MARKER_R * 1.7, 24, 16),
-    new THREE.MeshBasicMaterial({
-      color: 0x4da3ff, transparent: true, opacity: 0.5,
-      blending: THREE.AdditiveBlending, side: THREE.BackSide, depthWrite: false
-    })
-  );
-  glow.visible = false;
-  root.add(glow);
-
   const { wrap, el: labelEl, nameEl, coordsEl, icon } = makeObjectLabel(data.label || id);
   coordsEl.textContent = formatCoords(data.x, data.y, data.z);
   const label = new CSS2DObject(wrap);
@@ -395,7 +424,7 @@ function addObject(id, data) {
 
   const obj = {
     id, mesh: root, shape: shape.group, meshes: shape.meshes, materials: shape.materials,
-    label, labelEl, nameEl, coordsEl, icon, trail, color, glow, display,
+    label, labelEl, nameEl, coordsEl, icon, trail, color, display,
     history: [{ p: world.clone(), t: performance.now() }],
     status: data.status || 'fixed',
     offset: data.offset || { x: 0.5, y: 0.5, z: 0.5 },
@@ -461,8 +490,6 @@ function removeObject(id) {
   scene.remove(obj.mesh);
   scene.remove(obj.trail.line);
   scene.remove(obj.label);
-  obj.glow.geometry.dispose();
-  obj.glow.material.dispose();
   for (const m of obj.meshes) m.geometry.dispose();
   for (const mat of obj.materials) mat.dispose();
   obj.trail.geometry.dispose();
@@ -591,8 +618,8 @@ function syncOffsetControls() {
 }
 
 function updateSelectionUI() {
-  for (const [oid, obj] of objects) {
-    obj.glow.visible = selected.has(oid);
+  for (const obj of objects.values()) {
+    applyHighlight(obj);
   }
   const n = selected.size;
   if (n === 0) {
@@ -813,9 +840,10 @@ let hovered = null;
 
 function setHover(obj) {
   if (hovered === obj) return;
-  if (hovered) setShapeEmissive(hovered, 0x000000);
+  const prev = hovered;
   hovered = obj;
-  if (obj) setShapeEmissive(obj, 0x335588);
+  if (prev) applyHighlight(prev);
+  if (obj) applyHighlight(obj);
 }
 
 function pickHover(clientX, clientY) {
@@ -967,7 +995,7 @@ function handleObject(m) {
   }
   if (m.color !== undefined) {
     const c = new THREE.Color(m.color);
-    if (obj) { obj.color = c; setShapeColor(obj, c); obj.trail.color.copy(c); }
+    if (obj) { obj.color = c; setShapeColor(obj, c); obj.trail.color.copy(c); applyHighlight(obj); }
     if (it) it.swatch.style.background = m.color;
   }
   if (m.hidden !== undefined && obj) {
@@ -1171,6 +1199,7 @@ window.addEventListener('resize', () => {
   camera.aspect = container.clientWidth / container.clientHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(container.clientWidth, container.clientHeight);
+  composer.setSize(container.clientWidth, container.clientHeight);
   labelRenderer.setSize(container.clientWidth, container.clientHeight);
 });
 
@@ -1226,7 +1255,7 @@ function animate() {
     while (obj.history.length > 1 && (now - obj.history[0].t) > TRAIL_MAX_AGE) obj.history.shift();
     pushTrail(obj, now);
   }
-  renderer.render(scene, camera);
+  composer.render();
   labelRenderer.render(scene, camera);
   layoutLabels();
 }
