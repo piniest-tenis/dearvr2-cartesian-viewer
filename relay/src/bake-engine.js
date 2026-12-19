@@ -6,8 +6,8 @@
 //   dearVR_i(t) = R_listener(t)⁻¹ · ( world_i(t) − P_listener(t) )
 //
 // The listener path P_listener(t) is AUTHORED on the Listener track (its dearVR
-// X/Y/Z automation). Facing is authored on the listener track's VOLUME envelope
-// (0-1 -> 0-360 deg yaw). This module is the SINGLE transform implementation
+// X/Y/Z automation). Orientation is authored on the listener track's PAN (yaw)
+// and VOLUME (pitch) envelopes. This module is the SINGLE transform implementation
 // (the viewer preview and the bridge commit both use its output), so
 // preview == commit.
 //
@@ -64,12 +64,15 @@ function frameFromForward(fwd) {
   return { right, up, forward };
 }
 
-// Listener facing comes from the listener track's VOLUME envelope (0-1 ->
-// 0-360 deg yaw around +Y). 0 = +Z (forward), 0.25 = +X (right), 0.5 = -Z
-// (backward), 0.75 = -X (left).
-function facingForward(norm) {
-  const rad = (Number.isFinite(norm) ? norm : 0) * 2 * Math.PI;
-  return [Math.sin(rad), 0, Math.cos(rad)];
+// Listener orientation = yaw (pan) + pitch (volume), both normalized 0-1 with
+// 0.5 = neutral. yaw: (n-0.5)*360 deg around +Y. pitch: (n-0.5)*180 deg around
+// the local right axis. 0.5/0.5 = forward +Z, level.
+function facingForward(yawNorm, pitchNorm) {
+  const yaw = ((Number.isFinite(yawNorm) ? yawNorm : 0.5) - 0.5) * 2 * Math.PI;
+  const pitch = ((Number.isFinite(pitchNorm) ? pitchNorm : 0.5) - 0.5) * Math.PI;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  return [sy * cp, sp, cy * cp];
 }
 
 // Linear sample of a scalar path {t,v}[] at time t.
@@ -87,10 +90,11 @@ function sampleScalar(path, t, def) {
   return path[path.length - 1].v;
 }
 
-// Listener facing frame at time t, from the volume-encoded facing path.
-function resolveFacing(facingPath, t) {
-  const v = sampleScalar(facingPath, t, 0);
-  return frameFromForward(facingForward(v));
+// Listener orientation frame at time t, from the pan- and volume-encoded paths.
+function resolveFacing(yawPath, pitchPath, t) {
+  const yaw = sampleScalar(yawPath, t, 0.5);
+  const pitch = sampleScalar(pitchPath, t, 0.5);
+  return frameFromForward(facingForward(yaw, pitch));
 }
 
 // world -> listener (inverse transform). dearVR = center + Rᵀ · (world − P).
@@ -142,23 +146,24 @@ function decimate(points, tol) {
 // listenerPath: [{t,x,y,z}...] — the authored Listener track path (time-varying).
 // objectPaths:  { id: [{t,x,y,z}...] } — each object's LIVE dearVR envelope (a
 //               fixed object's world path; read from Reaper at bake time).
-// facingPath:   [{t,v}...] — the listener's facing (0-1, from its volume envelope).
+// yawPath:      [{t,v}...] — the listener's yaw (0-1, from its pan envelope).
+// pitchPath:    [{t,v}...] — the listener's pitch (0-1, from its volume envelope).
 // startTime: when set, the bake only writes from this time forward (the listener
 // path and world grid are truncated to t >= startTime; earlier automation is left
 // untouched in the project).
-function bake(sceneModel, listenerPath, objectPaths, facingPath, tolerance, startTime) {
+function bake(sceneModel, listenerPath, objectPaths, yawPath, pitchPath, tolerance, startTime) {
   const tol = tolerance || TOLERANCE;
   const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
   let path = listenerPath || null;
   if (path && st !== null) path = path.filter((k) => k.t >= st - 1e-9);
   const objects = {};
   for (const [id, obj] of Object.entries(sceneModel.data.objects)) {
-    objects[id] = bakeObject(sceneModel, id, obj, path, objectPaths, facingPath, tol, st);
+    objects[id] = bakeObject(sceneModel, id, obj, path, objectPaths, yawPath, pitchPath, tol, st);
   }
   return { listenerPath: path || null, objects };
 }
 
-function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, facingPath, tol, startTime) {
+function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, yawPath, pitchPath, tol, startTime) {
   const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
   const segments = (obj && obj.segments ? obj.segments : []).slice().sort((a, b) => a.t - b.t);
   const raw = [];
@@ -214,7 +219,7 @@ function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, facingPath, 
       if (!lp) continue;
       const P = [lp.x, lp.y, lp.z];
       if (!isFiniteVec(P)) continue;
-      const frame = resolveFacing(facingPath, t);
+      const frame = resolveFacing(yawPath, pitchPath, t);
       const dearVR = toListener(frame, P, w);
       if (!isFiniteVec(dearVR)) continue;
       raw.push({ t, x: dearVR[0], y: dearVR[1], z: dearVR[2] });
@@ -231,10 +236,10 @@ function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, facingPath, 
 // their LIVE dearVR (== world, authored at the origin); tracked-single show
 // P + R·offset; dynamic show P + R·(dearVR − center).
 // ---------------------------------------------------------------------------
-function worldPositions(sceneModel, positions, listenerPath, listenerPos, facingPath, playhead) {
+function worldPositions(sceneModel, positions, listenerPath, listenerPos, yawPath, pitchPath, playhead) {
   const P = listenerPos && listenerPos.length === 3 && isFiniteVec(listenerPos) ? listenerPos : null;
   const t = Number.isFinite(playhead) ? playhead : (listenerPath && listenerPath.length ? listenerPath[0].t : 0);
-  const frame = resolveFacing(facingPath, t);
+  const frame = resolveFacing(yawPath, pitchPath, t);
 
   const objects = {};
   for (const [id, o] of Object.entries(positions || {})) {

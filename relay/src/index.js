@@ -95,9 +95,10 @@ function broadcastPreview() {
   const listener = state.listener;
   const listenerPos = listener ? [listener.x, listener.y, listener.z] : null;
   const listenerPath = listener && listener.path && listener.path.length ? listener.path : null;
-  const facingPath = listener && listener.facingPath && listener.facingPath.length ? listener.facingPath : null;
+  const yawPath = listener && listener.yawPath && listener.yawPath.length ? listener.yawPath : null;
+  const pitchPath = listener && listener.pitchPath && listener.pitchPath.length ? listener.pitchPath : null;
   const playhead = state.bridge.playhead;
-  const world = worldPositions(sceneModel, positions, listenerPath, listenerPos, facingPath, playhead);
+  const world = worldPositions(sceneModel, positions, listenerPath, listenerPos, yawPath, pitchPath, playhead);
   broadcast({
     type: 'preview',
     listenerPos,
@@ -224,21 +225,23 @@ wss.on('connection', (ws) => {
         const listenerPath = state.listener && state.listener.path && state.listener.path.length
           ? state.listener.path
           : (state.listener ? [{ t: 0, x: state.listener.x, y: state.listener.y, z: state.listener.z }] : null);
-        const facingPath = state.listener && state.listener.facingPath && state.listener.facingPath.length
-          ? state.listener.facingPath : null;
+        const yawPath = state.listener && state.listener.yawPath && state.listener.yawPath.length
+          ? state.listener.yawPath : null;
+        const pitchPath = state.listener && state.listener.pitchPath && state.listener.pitchPath.length
+          ? state.listener.pitchPath : null;
         // Each object's live dearVR envelope (a fixed object's world path).
         const objectPaths = {};
         for (const [id, o] of state.objects) {
           objectPaths[id] = (o.path && o.path.length) ? o.path : [{ t: 0, x: o.x, y: o.y, z: o.z }];
         }
         const startTime = msg.fromPlayhead ? state.bridge.playhead : null;
-        const result = bake(sceneModel, listenerPath, objectPaths, facingPath, null, startTime);
+        const result = bake(sceneModel, listenerPath, objectPaths, yawPath, pitchPath, null, startTime);
         const objects = {};
         for (const [id, o] of Object.entries(result.objects)) {
           if (o.points && o.points.length) objects[id] = o.points;
         }
         // After baking, the listener returns to center: zero its position (X/Y/Z
-        // -> 0.5) and volume (facing -> 0) over the baked span.
+        // -> 0.5), pan -> center, volume -> level over the baked span.
         const listener = (state.listener && state.listener.id) ? { id: state.listener.id } : null;
         if (listener && listenerPath && listenerPath.length) {
           listener.t0 = listenerPath[0].t;

@@ -12,8 +12,10 @@ const sm = new SceneModel(path.join(os.tmpdir(), 'dearvr-monitor', 'bake-test.js
 const listenerPath = [];
 for (let t = 0; t <= 10; t += 2) listenerPath.push({ t, x: 0.5 + t * 0.02, y: 0.5, z: 0.5 });
 
-// Listener facing path (0-1, from its volume envelope): constant 0 = forward +Z.
-const facingPath = [{ t: 0, v: 0 }, { t: 10, v: 0 }];
+// Listener orientation paths (0-1): yaw from pan (0.5 = forward), pitch from
+// volume (0.5 = level).
+const yawPath = [{ t: 0, v: 0.5 }, { t: 10, v: 0.5 }];
+const pitchPath = [{ t: 0, v: 0.5 }, { t: 10, v: 0.5 }];
 
 // A fixed object's world path = its LIVE dearVR envelope (read from Reaper).
 const objectPaths = {
@@ -35,7 +37,7 @@ sm.setSegments('{A}', [
   { t: 4, status: 'fixed' }
 ]);
 
-const r = bake(sm, listenerPath, objectPaths, facingPath);
+const r = bake(sm, listenerPath, objectPaths, yawPath, pitchPath);
 const pts = r.objects['{A}'].points;
 
 check('no points in dynamic span [0,2)', pts.every((p) => p.t < 1.99 || p.t >= 2));
@@ -47,13 +49,13 @@ check('fixed span has points', fixedPts.length > 0);
 
 // Fixed world-path motion: a moving live envelope produces varying dearVR.
 sm.setSegments('{B}', [{ t: 0, status: 'fixed' }]);
-const rB = bake(sm, listenerPath, objectPaths, facingPath);
+const rB = bake(sm, listenerPath, objectPaths, yawPath, pitchPath);
 const ptsB = rB.objects['{B}'].points;
 check('fixed world path produces varying dearVR', new Set(ptsB.map((p) => p.x.toFixed(3))).size > 1);
 
 // Dynamic-only object -> empty.
 sm.setSegments('{D}', [{ t: 0, status: 'dynamic' }]);
-const rD = bake(sm, listenerPath, objectPaths, facingPath);
+const rD = bake(sm, listenerPath, objectPaths, yawPath, pitchPath);
 check('dynamic-only emits no points', rD.objects['{D}'].points.length === 0);
 
 // decimation direct.

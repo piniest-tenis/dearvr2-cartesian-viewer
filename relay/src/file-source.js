@@ -93,14 +93,23 @@ class FileSource {
           path.push({ t: k.t, x: px, y: py, z: pz });
         }
       }
-      // Listener facing path (0-1, from the listener track's volume envelope).
-      const facingPath = [];
-      if (Array.isArray(l.facingPath)) {
-        for (const k of l.facingPath) {
+      // Listener orientation paths (0-1): yaw from pan, pitch from volume.
+      const yawPath = [];
+      if (Array.isArray(l.yawPath)) {
+        for (const k of l.yawPath) {
           if (!k || !Number.isFinite(k.t)) continue;
           const v = sanitize(k.v, 0, 1);
           if (v === null) continue;
-          facingPath.push({ t: k.t, v });
+          yawPath.push({ t: k.t, v });
+        }
+      }
+      const pitchPath = [];
+      if (Array.isArray(l.pitchPath)) {
+        for (const k of l.pitchPath) {
+          if (!k || !Number.isFinite(k.t)) continue;
+          const v = sanitize(k.v, 0, 1);
+          if (v === null) continue;
+          pitchPath.push({ t: k.t, v });
         }
       }
       this.state.listener = {
@@ -110,7 +119,8 @@ class FileSource {
         y: sy === null ? 0.5 : sy,
         z: sz === null ? 0.5 : sz,
         path,
-        facingPath
+        yawPath,
+        pitchPath
       };
     } else {
       this.state.listener = null;

@@ -105,11 +105,28 @@ local function read_track_path(track, fx)
   return path
 end
 
--- Listener facing = the listener track's VOLUME envelope, normalized 0-1
--- (0 = 0 deg, 1 = 360 deg yaw). The listener has no audio, so volume is free.
+-- Listener orientation is automated on the listener track:
+--   * pan  (envelope 1) -> YAW   0-1, 0.5 = center (forward)
+--   * vol  (envelope 0) -> PITCH 0-1, 0.5 = level
+-- The listener has no audio, so pan/volume are free for this.
 -- Volume envelopes use fader scaling: ScaleToEnvelopeMode converts the raw
 -- point value to the 0-1000 fader scale; divide by 1000 to normalize to 0-1.
-local function read_facing_path(track)
+local function read_yaw_path(track)
+  local env = reaper.GetTrackEnvelope(track, 1)  -- 1 = pan envelope
+  local pts = env_points(env)
+  local path = {}
+  for _, p in ipairs(pts) do
+    local norm = (p.v + 1.0) / 2.0  -- pan raw -1..+1 -> 0..1
+    if norm < 0 then norm = 0 elseif norm > 1 then norm = 1 end
+    path[#path + 1] = { t = fmt(p.t), v = fmt(norm) }
+  end
+  if #path == 0 then
+    path[#path + 1] = { t = fmt(0), v = fmt(0.5) }
+  end
+  return path
+end
+
+local function read_pitch_path(track)
   local env = reaper.GetTrackEnvelope(track, 0)  -- 0 = volume envelope
   local scaling = env and reaper.GetEnvelopeScalingMode(env) or 1
   local pts = env_points(env)
@@ -121,7 +138,7 @@ local function read_facing_path(track)
     path[#path + 1] = { t = fmt(p.t), v = fmt(norm) }
   end
   if #path == 0 then
-    path[#path + 1] = { t = fmt(0), v = fmt(0) }
+    path[#path + 1] = { t = fmt(0), v = fmt(0.5) }
   end
   return path
 end
@@ -180,7 +197,8 @@ local function discover()
   if listener then
     -- Read the Listener track's authored automation once per rescan.
     listener.path = read_track_path(listener.track, listener.fx)
-    listener.facingPath = read_facing_path(listener.track)
+    listener.yawPath = read_yaw_path(listener.track)
+    listener.pitchPath = read_pitch_path(listener.track)
   end
   -- Read each object's authored automation once per rescan (its world path, used
   -- when the object is captured as "fixed").
@@ -360,9 +378,17 @@ local function tick()
         end
         parts[#parts + 1] = ']'
       end
-      if listener.facingPath and #listener.facingPath > 0 then
-        parts[#parts + 1] = ',"facingPath":['
-        for i, k in ipairs(listener.facingPath) do
+      if listener.yawPath and #listener.yawPath > 0 then
+        parts[#parts + 1] = ',"yawPath":['
+        for i, k in ipairs(listener.yawPath) do
+          if i > 1 then parts[#parts + 1] = ',' end
+          parts[#parts + 1] = '{"t":' .. k.t .. ',"v":' .. k.v .. '}'
+        end
+        parts[#parts + 1] = ']'
+      end
+      if listener.pitchPath and #listener.pitchPath > 0 then
+        parts[#parts + 1] = ',"pitchPath":['
+        for i, k in ipairs(listener.pitchPath) do
           if i > 1 then parts[#parts + 1] = ',' end
           parts[#parts + 1] = '{"t":' .. k.t .. ',"v":' .. k.v .. '}'
         end
