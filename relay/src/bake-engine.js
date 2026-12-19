@@ -165,69 +165,56 @@ function bake(sceneModel, listenerPath, objectPaths, yawPath, pitchPath, toleran
 
 function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, yawPath, pitchPath, tol, startTime) {
   const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
-  const segments = (obj && obj.segments ? obj.segments : []).slice().sort((a, b) => a.t - b.t);
+  const status = (obj && obj.status) || 'dynamic';
   const raw = [];
 
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i];
-    const segStart = st !== null ? Math.max(seg.t, st) : seg.t;
-    const segEnd = (i + 1 < segments.length) ? segments[i + 1].t : Infinity;
-    if (segEnd <= segStart) continue;
-
-    if (seg.status === 'dynamic') continue; // authored automation left untouched
-
-    if (seg.status === 'tracked-single') {
-      const off = seg.offset || { x: 0.5, y: 0.5, z: 0.5 };
-      if (!isFiniteVec([off.x, off.y, off.z])) continue;
-      raw.push({ t: segStart, x: off.x, y: off.y, z: off.z });
-      continue;
+  if (status === 'tracked-single') {
+    const off = (obj && obj.offset) || { x: 0.5, y: 0.5, z: 0.5 };
+    if (isFiniteVec([off.x, off.y, off.z])) {
+      raw.push({ t: st !== null ? st : 0, x: off.x, y: off.y, z: off.z });
     }
-
+  } else if (status === 'fixed') {
     // fixed: the object's LIVE dearVR envelope IS its world path (authored with
     // the listener at the origin). No snapshot — read at bake time.
     const world = (objectPaths && Array.isArray(objectPaths[id])) ? objectPaths[id] : [];
-    if (world.length === 0) continue;
+    if (world.length > 0) {
+      if (!listenerPath || listenerPath.length === 0) {
+        // identity transform (no listener motion): dearVR = world.
+        for (const k of world) {
+          if (st === null || k.t >= st - 1e-9) raw.push({ t: k.t, x: k.x, y: k.y, z: k.z });
+        }
+        if (raw.length === 0 && st !== null) {
+          const w0 = samplePath(world, st);
+          if (w0) raw.push({ t: st, x: w0.x, y: w0.y, z: w0.z });
+        }
+      } else {
+        // Time grid over the world + listener keyframes (from startTime onward).
+        const times = new Set();
+        if (st !== null) times.add(st);
+        world.forEach((k) => { if (st === null || k.t >= st - 1e-9) times.add(k.t); });
+        listenerPath.forEach((k) => { if (st === null || k.t >= st - 1e-9) times.add(k.t); });
+        const grid = [...times].sort((a, b) => a - b);
 
-    if (!listenerPath || listenerPath.length === 0) {
-      // identity transform (no listener motion): dearVR = world.
-      const w0 = samplePath(world, segStart);
-      if (w0) raw.push({ t: segStart, x: w0.x, y: w0.y, z: w0.z });
-      for (const k of world) {
-        if (k.t > segStart && (segEnd === Infinity || k.t < segEnd)) raw.push({ t: k.t, x: k.x, y: k.y, z: k.z });
+        for (const t of grid) {
+          const wp = samplePath(world, t);
+          if (!wp) continue;
+          const w = [wp.x, wp.y, wp.z];
+          if (!isFiniteVec(w)) continue;
+          const lp = samplePath(listenerPath, t);
+          if (!lp) continue;
+          const P = [lp.x, lp.y, lp.z];
+          if (!isFiniteVec(P)) continue;
+          const frame = resolveFacing(yawPath, pitchPath, t);
+          const dearVR = toListener(frame, P, w);
+          if (!isFiniteVec(dearVR)) continue;
+          raw.push({ t, x: dearVR[0], y: dearVR[1], z: dearVR[2] });
+        }
       }
-      if (segEnd !== Infinity) {
-        const we = samplePath(world, segEnd);
-        if (we) raw.push({ t: segEnd, x: we.x, y: we.y, z: we.z });
-      }
-      continue;
-    }
-
-    // Time grid within [segStart, segEnd]: boundaries + world + listener keyframes.
-    const times = new Set();
-    times.add(segStart);
-    if (segEnd !== Infinity) times.add(segEnd);
-    world.forEach((k) => { if (k.t >= segStart - 1e-9 && (segEnd === Infinity || k.t <= segEnd + 1e-9)) times.add(k.t); });
-    listenerPath.forEach((k) => { if (k.t >= segStart - 1e-9 && (segEnd === Infinity || k.t <= segEnd + 1e-9)) times.add(k.t); });
-    const grid = [...times].sort((a, b) => a - b);
-
-    for (const t of grid) {
-      const wp = samplePath(world, t);
-      if (!wp) continue;
-      const w = [wp.x, wp.y, wp.z];
-      if (!isFiniteVec(w)) continue;
-      const lp = samplePath(listenerPath, t);
-      if (!lp) continue;
-      const P = [lp.x, lp.y, lp.z];
-      if (!isFiniteVec(P)) continue;
-      const frame = resolveFacing(yawPath, pitchPath, t);
-      const dearVR = toListener(frame, P, w);
-      if (!isFiniteVec(dearVR)) continue;
-      raw.push({ t, x: dearVR[0], y: dearVR[1], z: dearVR[2] });
     }
   }
+  // dynamic: no points (authored automation left untouched).
 
-  const lastStatus = segments.length ? segments[segments.length - 1].status : 'dynamic';
-  return { id, mode: lastStatus, points: decimate(raw, tol) };
+  return { id, mode: status, points: decimate(raw, tol) };
 }
 
 // ---------------------------------------------------------------------------
@@ -243,7 +230,7 @@ function worldPositions(sceneModel, positions, listenerPath, listenerPos, yawPat
 
   const objects = {};
   for (const [id, o] of Object.entries(positions || {})) {
-    const r = sceneModel.resolve(id, t);
+    const r = sceneModel.resolve(id);
     if (r.status === 'fixed') {
       objects[id] = { x: o.x, y: o.y, z: o.z }; // live dearVR == world
     } else if (r.status === 'tracked-single') {

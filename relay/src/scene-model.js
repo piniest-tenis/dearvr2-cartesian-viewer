@@ -6,10 +6,10 @@ const log = require('./logger');
 
 // ---------------------------------------------------------------------------
 // Scene model: the persistent world-space source of truth for scene
-// coordination (spec-scene-coordination.md §6). Each object carries a
-// time-stamped STATUS TIMELINE — an ordered list of segments:
+// coordination (spec-scene-coordination.md §6). Each object carries a single
+// STATUS (NOT a time-varying timeline):
 //
-//   { t, status: 'fixed'|'dynamic'|'tracked-single', offset: {x,y,z} }
+//   { label, status: 'fixed'|'dynamic'|'tracked-single', offset: {x,y,z} }
 //
 //   - fixed           : world-anchored. The object's LIVE dearVR envelope IS its
 //                       world path (authored with the listener at the origin).
@@ -18,24 +18,24 @@ const log = require('./logger');
 //                       to the listener (e.g. a voice in the head); left untouched.
 //   - tracked-single  : locked to the listener at a captured offset (bake = constant).
 //
-// Status changes are authored at the playhead. There is NO world snapshot: a
-// fixed object's world position is always its live dearVR, so the viewer tracks
-// it live and a bake never re-reads baked output as world.
+// Status is NOT time-varying: an object is always one or the other. There is NO
+// world snapshot: a fixed object's world position is always its live dearVR, so
+// the viewer tracks it live and a bake never re-reads baked output as world.
 
 const MODES = ['fixed', 'dynamic', 'tracked-single'];
 const CENTER = { x: 0.5, y: 0.5, z: 0.5 };
 
 const DEFAULT_MODEL = {
-  version: 4,
+  version: 5,
   project: { fingerprint: null, trackGuids: [], baked: false },
   listener: {},
-  objects: {},       // stableId -> { label, segments: [{t, status, offset}] }
+  objects: {},       // stableId -> { label, status, offset }
   fingerprints: {}
 };
 
 function cloneDefault() {
   return {
-    version: 4,
+    version: 5,
     project: { fingerprint: null, trackGuids: [], baked: false },
     listener: {},
     objects: {},
@@ -49,30 +49,31 @@ function sanitizeOffset(offset) {
   return { x: clamp(o.x), y: clamp(o.y), z: clamp(o.z) };
 }
 
-// Migrate an object from an earlier shape to the current timeline shape. A
-// `world` field on segments (from the old snapshot model) is dropped: a fixed
-// object's world path is now its live dearVR envelope, not a stored snapshot.
+// Migrate an object from an earlier shape to the single-status shape. A timeline
+// (`segments`) or the legacy `mode` field collapse to the last-authored status.
 function normalizeObject(o) {
-  if (o && Array.isArray(o.segments)) {
+  if (!o) return { label: '', status: 'dynamic', offset: { ...CENTER } };
+  if (o.status !== undefined) {
     return {
       label: o.label || '',
-      segments: o.segments
-        .map((s) => ({
-          t: Number.isFinite(s.t) ? s.t : 0,
-          status: MODES.includes(s.status) ? s.status : 'dynamic',
-          offset: sanitizeOffset(s.offset)
-        }))
-        .sort((a, b) => a.t - b.t)
+      status: MODES.includes(o.status) ? o.status : 'dynamic',
+      offset: sanitizeOffset(o.offset)
     };
   }
-  // legacy v2
+  if (Array.isArray(o.segments)) {
+    const segs = o.segments.slice().sort((a, b) => a.t - b.t);
+    const last = segs[segs.length - 1] || {};
+    return {
+      label: o.label || '',
+      status: MODES.includes(last.status) ? last.status : 'dynamic',
+      offset: sanitizeOffset(last.offset)
+    };
+  }
+  // legacy v2 ({ mode, offset })
   return {
-    label: o ? (o.label || '') : '',
-    segments: [{
-      t: 0,
-      status: MODES.includes(o && o.mode) ? o.mode : 'dynamic',
-      offset: sanitizeOffset(o && o.offset)
-    }]
+    label: o.label || '',
+    status: MODES.includes(o.mode) ? o.mode : 'dynamic',
+    offset: sanitizeOffset(o.offset)
   };
 }
 
@@ -125,7 +126,8 @@ class SceneModel {
     if (!this.data.objects[id]) {
       this.data.objects[id] = {
         label: label || id,
-        segments: [{ t: 0, status: 'dynamic', offset: { ...CENTER } }]
+        status: 'dynamic',
+        offset: { ...CENTER }
       };
     } else if (label !== undefined && !this.data.objects[id].label) {
       this.data.objects[id].label = label;
@@ -133,60 +135,23 @@ class SceneModel {
     return this.data.objects[id];
   }
 
-  // Add (or replace, at the same time) a status segment.
-  addSegment(id, t, status, offset) {
+  setStatus(id, status) {
     const obj = this.ensureObject(id);
-    const seg = {
-      t: Number.isFinite(t) ? t : 0,
-      status: MODES.includes(status) ? status : 'dynamic',
-      offset: sanitizeOffset(offset)
-    };
-    const i = obj.segments.findIndex((s) => Math.abs(s.t - seg.t) < 1e-6);
-    if (i >= 0) obj.segments[i] = seg; else obj.segments.push(seg);
-    obj.segments.sort((a, b) => a.t - b.t);
-    return seg;
+    obj.status = MODES.includes(status) ? status : 'dynamic';
+    return obj.status;
   }
 
-  getSegments(id) {
-    return this.data.objects[id] ? this.data.objects[id].segments : [];
-  }
-
-  // The segment active at time t (the last segment whose t <= t).
-  segmentAt(id, t) {
-    const segs = this.getSegments(id);
-    let active = null;
-    for (const s of segs) {
-      if (s.t <= t) active = s; else break;
-    }
-    return active;
-  }
-
-  // Resolve the object's status/offset at time t.
-  resolve(id, t) {
-    const s = this.segmentAt(id, t);
-    if (!s) return { status: 'dynamic', offset: { ...CENTER } };
-    return { status: s.status, offset: s.offset || { ...CENTER } };
-  }
-
-  // Replace the object's entire timeline (normalized).
-  setSegments(id, segments) {
+  setOffset(id, offset) {
     const obj = this.ensureObject(id);
-    obj.segments = (segments || []).map((s) => ({
-      t: Number.isFinite(s.t) ? s.t : 0,
-      status: MODES.includes(s.status) ? s.status : 'dynamic',
-      offset: sanitizeOffset(s.offset)
-    })).sort((a, b) => a.t - b.t);
-    if (obj.segments.length === 0) {
-      obj.segments = [{ t: 0, status: 'dynamic', offset: { ...CENTER } }];
-    }
-    return obj.segments;
+    obj.offset = sanitizeOffset(offset);
+    return obj.offset;
   }
 
-  // Update the offset of the segment active at time t.
-  updateSegmentOffset(id, t, offset) {
-    const seg = this.segmentAt(id, t);
-    if (seg) seg.offset = sanitizeOffset(offset);
-    return seg;
+  // Resolve the object's status/offset (not time-varying).
+  resolve(id) {
+    const obj = this.data.objects[id];
+    if (!obj) return { status: 'dynamic', offset: { ...CENTER } };
+    return { status: obj.status, offset: obj.offset || { ...CENTER } };
   }
 
   // ---- fingerprints / project linkage ----

@@ -1,6 +1,6 @@
 'use strict';
 
-// Bake engine test: status-timeline transform cases (fixed / dynamic / tracked-single).
+// Bake engine test: per-object status transform cases (fixed / dynamic / tracked-single).
 const path = require('path');
 const os = require('os');
 const { SceneModel } = require('../src/scene-model');
@@ -12,14 +12,13 @@ const sm = new SceneModel(path.join(os.tmpdir(), 'dearvr-monitor', 'bake-test.js
 const listenerPath = [];
 for (let t = 0; t <= 10; t += 2) listenerPath.push({ t, x: 0.5 + t * 0.02, y: 0.5, z: 0.5 });
 
-// Listener orientation paths (0-1): yaw from pan (0.5 = forward), pitch from
-// volume (0.5 = level).
+// Listener orientation paths (0-1): yaw from pan, pitch from width (both neutral).
 const yawPath = [{ t: 0, v: 0.5 }, { t: 10, v: 0.5 }];
 const pitchPath = [{ t: 0, v: 0.5 }, { t: 10, v: 0.5 }];
 
 // A fixed object's world path = its LIVE dearVR envelope (read from Reaper).
 const objectPaths = {
-  '{A}': [{ t: 4, x: 0.5, y: 0.5, z: 0.5 }],
+  '{A}': [{ t: 0, x: 0.5, y: 0.5, z: 0.5 }],
   '{B}': [{ t: 0, x: 0.5, y: 0.5, z: 0.5 }, { t: 8, x: 0.7, y: 0.5, z: 0.5 }]
 };
 
@@ -30,33 +29,29 @@ function check(name, cond) {
   if (cond) pass++; else fail++;
 }
 
-// Timeline: dynamic [0,2) -> tracked-single [2,4) -> fixed [4,∞).
-sm.setSegments('{A}', [
-  { t: 0, status: 'dynamic' },
-  { t: 2, status: 'tracked-single', offset: { x: 0.5, y: 0.5, z: 0.7 } },
-  { t: 4, status: 'fixed' }
-]);
+// dynamic -> no points (authored automation left untouched).
+sm.setStatus('{A}', 'dynamic');
+let r = bake(sm, listenerPath, objectPaths, yawPath, pitchPath);
+check('dynamic emits no points', r.objects['{A}'].points.length === 0);
 
-const r = bake(sm, listenerPath, objectPaths, yawPath, pitchPath);
-const pts = r.objects['{A}'].points;
+// tracked-single -> constant offset.
+sm.setStatus('{A}', 'tracked-single');
+sm.setOffset('{A}', { x: 0.5, y: 0.5, z: 0.7 });
+r = bake(sm, listenerPath, objectPaths, yawPath, pitchPath);
+const trkPts = r.objects['{A}'].points;
+check('tracked has points', trkPts.length > 0);
+check('tracked offset Z = 0.7 (constant)', trkPts.every((p) => Math.abs(p.z - 0.7) < 1e-6));
 
-check('no points in dynamic span [0,2)', pts.every((p) => p.t < 1.99 || p.t >= 2));
-const trackedPts = pts.filter((p) => p.t >= 2 && p.t < 4);
-check('tracked span has points', trackedPts.length > 0);
-check('tracked offset Z = 0.7 (constant)', trackedPts.every((p) => Math.abs(p.z - 0.7) < 1e-6));
-const fixedPts = pts.filter((p) => p.t >= 4);
-check('fixed span has points', fixedPts.length > 0);
+// fixed -> transformed (varying as the listener moves).
+sm.setStatus('{A}', 'fixed');
+r = bake(sm, listenerPath, objectPaths, yawPath, pitchPath);
+check('fixed has points', r.objects['{A}'].points.length > 0);
 
 // Fixed world-path motion: a moving live envelope produces varying dearVR.
-sm.setSegments('{B}', [{ t: 0, status: 'fixed' }]);
-const rB = bake(sm, listenerPath, objectPaths, yawPath, pitchPath);
-const ptsB = rB.objects['{B}'].points;
+sm.setStatus('{B}', 'fixed');
+r = bake(sm, listenerPath, objectPaths, yawPath, pitchPath);
+const ptsB = r.objects['{B}'].points;
 check('fixed world path produces varying dearVR', new Set(ptsB.map((p) => p.x.toFixed(3))).size > 1);
-
-// Dynamic-only object -> empty.
-sm.setSegments('{D}', [{ t: 0, status: 'dynamic' }]);
-const rD = bake(sm, listenerPath, objectPaths, yawPath, pitchPath);
-check('dynamic-only emits no points', rD.objects['{D}'].points.length === 0);
 
 // decimation direct.
 const dec = decimate([

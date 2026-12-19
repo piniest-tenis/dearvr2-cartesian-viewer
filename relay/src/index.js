@@ -107,12 +107,11 @@ function broadcastPreview() {
   });
 }
 
-// State snapshot enriched with the per-object status + offset active at the playhead.
+// State snapshot enriched with each object's (time-invariant) status + offset.
 function sceneSnapshot() {
   const snap = state.snapshot();
-  const t = state.bridge.playhead || 0;
   for (const [id, o] of Object.entries(snap.objects)) {
-    const r = sceneModel.resolve(id, t);
+    const r = sceneModel.resolve(id);
     o.status = r.status;
     o.offset = r.offset;
   }
@@ -120,12 +119,12 @@ function sceneSnapshot() {
   return snap;
 }
 
-// Build the full scene config (per-object status timeline).
+// Build the full scene config (per-object status + offset).
 function buildSceneConfig() {
   const cfg = {};
   for (const [id] of state.objects) {
     const obj = sceneModel.data.objects[id];
-    cfg[id] = obj ? { segments: obj.segments } : { segments: [{ t: 0, status: 'dynamic' }] };
+    cfg[id] = obj ? { status: obj.status, offset: obj.offset } : { status: 'dynamic', offset: { x: 0.5, y: 0.5, z: 0.5 } };
   }
   return cfg;
 }
@@ -139,11 +138,8 @@ function syncSceneConfigToVst() {
 function applySceneConfig(cfg) {
   for (const [id, c] of Object.entries(cfg || {})) {
     if (!state.objects.has(id) || !c || typeof c !== 'object') continue;
-    if (Array.isArray(c.segments) && c.segments.length) {
-      sceneModel.setSegments(id, c.segments);
-    } else if (c.status) {
-      sceneModel.setSegments(id, [{ t: 0, status: c.status, offset: c.offset }]);
-    }
+    if (c.status) sceneModel.setStatus(id, c.status);
+    if (c.offset) sceneModel.setOffset(id, c.offset);
   }
 }
 
@@ -189,32 +185,31 @@ wss.on('connection', (ws) => {
     } else if (msg.type === 'set-object-status') {
       const ids = Array.isArray(msg.ids) ? msg.ids : [];
       const status = msg.status;
-      const t = state.bridge.playhead || 0;
       for (const id of ids) {
         const o = state.objects.get(id);
         if (!o) continue;
         if (status === 'tracked-single') {
           // Lock to the listener at the object's current listener-relative position.
-          sceneModel.addSegment(id, t, 'tracked-single', { x: o.x, y: o.y, z: o.z });
+          sceneModel.setStatus(id, 'tracked-single');
+          sceneModel.setOffset(id, { x: o.x, y: o.y, z: o.z });
         } else {
           // fixed/dynamic are just a status flag: a fixed object's world path is
           // its LIVE dearVR envelope (read at bake time), never a snapshot.
-          sceneModel.addSegment(id, t, status);
+          sceneModel.setStatus(id, status);
         }
       }
       sceneModel.save();
       syncSceneConfigToVst();
       const offsets = {};
-      for (const id of ids) offsets[id] = sceneModel.resolve(id, t).offset;
+      for (const id of ids) offsets[id] = sceneModel.resolve(id).offset;
       broadcast({ type: 'object-status', ids, status, offsets });
       broadcastPreview();
     } else if (msg.type === 'set-object-offset') {
       if (msg.id && state.objects.has(msg.id) && msg.offset && typeof msg.offset === 'object') {
-        const t = state.bridge.playhead || 0;
-        sceneModel.updateSegmentOffset(msg.id, t, msg.offset);
+        sceneModel.setOffset(msg.id, msg.offset);
         sceneModel.save();
         syncSceneConfigToVst();
-        broadcast({ type: 'object-offset', id: msg.id, offset: sceneModel.resolve(msg.id, t).offset });
+        broadcast({ type: 'object-offset', id: msg.id, offset: sceneModel.resolve(msg.id).offset });
         broadcastPreview();
       }
     } else if (msg.type === 'apply') {
@@ -261,9 +256,9 @@ wss.on('connection', (ws) => {
       broadcast({ type: 'baked', baked: false });
     } else if (msg.type === 'reset-scene') {
       // Return to a neutral "receive" state for the next scene (D33/D34).
-      const t = state.bridge.playhead || 0;
       for (const [id] of state.objects) {
-        sceneModel.setSegments(id, [{ t, status: 'dynamic', offset: { x: 0.5, y: 0.5, z: 0.5 } }]);
+        sceneModel.setStatus(id, 'dynamic');
+        sceneModel.setOffset(id, { x: 0.5, y: 0.5, z: 0.5 });
       }
       sceneModel.setBaked(false);
       sceneModel.save();

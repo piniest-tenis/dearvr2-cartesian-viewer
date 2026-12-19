@@ -425,7 +425,7 @@ function addObject(id, data) {
     id, mesh: root, shape: shape.group, meshes: shape.meshes, materials: shape.materials,
     label, labelEl, nameEl, coordsEl, icon, trail, color, display,
     history: [{ p: world.clone(), t: performance.now() }],
-    status: data.status || 'fixed',
+    status: data.status || 'dynamic',
     offset: data.offset || { x: 0.5, y: 0.5, z: 0.5 },
     dearVR: { x: data.x, y: data.y, z: data.z },  // live dearVR (normalized)
     worldPos: null,                                // world position (normalized), from the relay
@@ -914,6 +914,8 @@ function handleSnapshot(m) {
       obj.hidden = !!data.hidden;
       applyHidden(obj);
       if (data.speaking !== undefined) setSpeaking(obj, !!data.speaking);
+      if (data.status !== undefined) { obj.status = data.status; updateLegendStatus(id, data.status); }
+      if (data.offset !== undefined) obj.offset = data.offset;
       if (data.display !== undefined && data.display !== obj.display) {
         setObjectDisplay(obj, data.display);
         updateLegendDisplay(id, data.display);
