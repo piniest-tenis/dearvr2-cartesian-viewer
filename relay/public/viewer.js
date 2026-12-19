@@ -665,9 +665,24 @@ offsetZ.addEventListener('input', onOffsetChange);
 const applyBtn = document.getElementById('apply-btn');
 const fromPlayheadEl = document.getElementById('from-playhead');
 const bakeStatus = document.getElementById('bake-status');
+const unbakeBtn = document.getElementById('unbake-btn');
+const bakedWarning = document.getElementById('baked-warning');
+let baked = false;
+
+function syncBaked() {
+  applyBtn.disabled = baked;
+  unbakeBtn.classList.toggle('hidden', !baked);
+  bakedWarning.classList.toggle('hidden', !baked);
+}
+
 applyBtn.addEventListener('click', () => {
   sendWs({ type: 'apply', fromPlayhead: fromPlayheadEl.checked });
   bakeStatus.textContent = 'bake written — run dearvr-writeback.lua in Reaper';
+});
+
+unbakeBtn.addEventListener('click', () => {
+  sendWs({ type: 'mark-unbaked' });
+  bakeStatus.textContent = 're-bake enabled';
 });
 
 const resetBtn = document.getElementById('reset-btn');
@@ -675,6 +690,7 @@ resetBtn.addEventListener('click', () => {
   sendWs({ type: 'reset-scene' });
   bakeStatus.textContent = 'scene reset';
 });
+syncBaked();
 
 const viewButtons = document.querySelectorAll('#listener .view-modes button');
 viewButtons.forEach((btn) => btn.addEventListener('click', () => {
@@ -871,6 +887,8 @@ function connect() {
     else if (m.type === 'bridge') handleBridge(m);
     else if (m.type === 'preview') handlePreview(m);
     else if (m.type === 'bake-status') handleBakeStatus(m);
+    else if (m.type === 'baked') handleBaked(m);
+    else if (m.type === 'bake-blocked') handleBakeBlocked();
     else if (m.type === 'scene-reset') handleSceneReset(m);
   };
 
@@ -923,6 +941,7 @@ function handleSnapshot(m) {
     facingConfig = { mode: m.facing.mode || 'velocity', target: m.facing.target || null };
     populateFacingTarget(m.facing.target);
   }
+  if (m.baked !== undefined) { baked = !!m.baked; syncBaked(); }
   syncFacingUI();
   applyView();
   handleBridge(m.bridge);
@@ -1036,7 +1055,20 @@ function handlePreview(m) {
 }
 
 function handleBakeStatus(m) {
+  baked = true;
+  syncBaked();
   bakeStatus.textContent = `command #${m.commandId} — ${m.objectCount} object(s). Run dearvr-writeback.lua in Reaper.`;
+}
+
+function handleBaked(m) {
+  baked = !!m.baked;
+  syncBaked();
+}
+
+function handleBakeBlocked() {
+  baked = true;
+  syncBaked();
+  bakeStatus.textContent = 'blocked — undo (Ctrl-Z) in Reaper, then allow re-bake';
 }
 
 function handleSceneReset() {
@@ -1048,6 +1080,8 @@ function handleSceneReset() {
     obj.offset = { x: 0.5, y: 0.5, z: 0.5 };
     updateLegendStatus(obj.id, 'dynamic');
   }
+  baked = false;
+  syncBaked();
   viewMode = 'world';
   viewButtons.forEach((b) => b.classList.toggle('active', b.dataset.view === 'world'));
   selected.clear();

@@ -28,7 +28,7 @@ const CENTER = { x: 0.5, y: 0.5, z: 0.5 };
 
 const DEFAULT_MODEL = {
   version: 4,
-  project: { fingerprint: null, trackGuids: [] },
+  project: { fingerprint: null, trackGuids: [], baked: false },
   listener: { facing: [{ t: 0, mode: 'velocity', target: null }] },
   objects: {},       // stableId -> { label, segments: [{t, status, offset}] }
   fingerprints: {}
@@ -37,7 +37,7 @@ const DEFAULT_MODEL = {
 function cloneDefault() {
   return {
     version: 4,
-    project: { fingerprint: null, trackGuids: [] },
+    project: { fingerprint: null, trackGuids: [], baked: false },
     listener: { facing: [{ t: 0, mode: 'velocity', target: null }] },
     objects: {},
     fingerprints: {}
@@ -248,6 +248,14 @@ class SceneModel {
 
   setTrackGuids(guids) {
     this.data.project.trackGuids = Array.isArray(guids) ? guids.slice() : [];
+  }
+
+  isBaked() {
+    return !!this.data.project.baked;
+  }
+
+  setBaked(baked) {
+    this.data.project.baked = !!baked;
   }
 
   snapshot() {

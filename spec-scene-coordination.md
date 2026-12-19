@@ -300,6 +300,7 @@ shows the time and unwinds trails on discontinuity.
 | D47 | Tracked offset capture  | "Tracked" auto-captures the object's current listener-relative position (its dearVR) as the offset     | Lock it where it already is, then move it with the listener                   | Interview | 2026-12-18 |
 | D48 | Fixed = live world path | A fixed object's world path is its LIVE dearVR envelope; NO capture/snapshot — tracked live in the viewer | Fixed objects move in the world and must stay live-tracked while authoring | Interview | 2026-12-18 |
 | D49 | Listener facing         | Facing is a timeline of velocity / look-at segments; look-at locks onto a fixed object (arc shots)      | Movement is a poor facing indicator; a camera can strafe/rail/crane while facing elsewhere | Interview | 2026-12-18 |
+| D50 | Re-bake safeguard       | After a bake, `project.baked` blocks a second Apply until the user undoes (Ctrl-Z) and clicks "I've undone" (`mark-unbaked`), or starts a New Scene | A live world path means a second bake without undo would read baked (listener-relative) output as world and double-transform | Interview | 2026-12-19 |
 
 ---
 

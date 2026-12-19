@@ -214,6 +214,9 @@ bake reads the live envelope at bake time — there is no "capture" step. Becaus
 authoritative, re-bake reads the current track values; **undo (Ctrl-Z) a bake before re-baking** so
 you don't treat baked (listener-relative) output as world.
 
+The tool guards against double-baking: after a bake, **Apply** is blocked until you undo (Ctrl-Z) in
+Reaper and click **"I've undone (allow re-bake)"** — or start a **New Scene**, which resets the guard.
+
 #### 6. Scene reset (multi-scene compositions)
 
 **"New Scene"** returns the tool to a neutral "receive" state: every object → `dynamic`, offsets reset

@@ -115,6 +115,7 @@ function sceneSnapshot() {
     o.offset = r.offset;
   }
   snap.facing = sceneModel.facingAt(t);
+  snap.baked = sceneModel.isBaked();
   return snap;
 }
 
@@ -225,33 +226,48 @@ wss.on('connection', (ws) => {
       broadcast({ type: 'listener-facing', mode: msg.mode, target: msg.target || null });
       broadcastPreview();
     } else if (msg.type === 'apply') {
-      const listenerPath = state.listener && state.listener.path && state.listener.path.length
-        ? state.listener.path
-        : (state.listener ? [{ t: 0, x: state.listener.x, y: state.listener.y, z: state.listener.z }] : null);
-      // Each object's live dearVR envelope (a fixed object's world path).
-      const objectPaths = {};
-      for (const [id, o] of state.objects) {
-        objectPaths[id] = (o.path && o.path.length) ? o.path : [{ t: 0, x: o.x, y: o.y, z: o.z }];
+      if (sceneModel.isBaked()) {
+        log('apply: blocked — scene already baked (undo in Reaper first)');
+        broadcast({ type: 'bake-blocked' });
+      } else {
+        const listenerPath = state.listener && state.listener.path && state.listener.path.length
+          ? state.listener.path
+          : (state.listener ? [{ t: 0, x: state.listener.x, y: state.listener.y, z: state.listener.z }] : null);
+        // Each object's live dearVR envelope (a fixed object's world path).
+        const objectPaths = {};
+        for (const [id, o] of state.objects) {
+          objectPaths[id] = (o.path && o.path.length) ? o.path : [{ t: 0, x: o.x, y: o.y, z: o.z }];
+        }
+        const startTime = msg.fromPlayhead ? state.bridge.playhead : null;
+        const result = bake(sceneModel, listenerPath, objectPaths, null, startTime);
+        const objects = {};
+        for (const [id, o] of Object.entries(result.objects)) {
+          if (o.points && o.points.length) objects[id] = o.points;
+        }
+        const cmd = commandChannel.send('bake', { objects });
+        sceneModel.setBaked(true);
+        sceneModel.save();
+        log(`apply: ${Object.keys(objects).length} object(s) -> command #${cmd.commandId}`);
+        broadcast({ type: 'bake-status', commandId: cmd.commandId, objectCount: Object.keys(objects).length });
+        broadcast({ type: 'baked', baked: true });
       }
-      const startTime = msg.fromPlayhead ? state.bridge.playhead : null;
-      const result = bake(sceneModel, listenerPath, objectPaths, null, startTime);
-      const objects = {};
-      for (const [id, o] of Object.entries(result.objects)) {
-        if (o.points && o.points.length) objects[id] = o.points;
-      }
-      const cmd = commandChannel.send('bake', { objects });
-      log(`apply: ${Object.keys(objects).length} object(s) -> command #${cmd.commandId}`);
-      broadcast({ type: 'bake-status', commandId: cmd.commandId, objectCount: Object.keys(objects).length });
+    } else if (msg.type === 'mark-unbaked') {
+      sceneModel.setBaked(false);
+      sceneModel.save();
+      log('mark-unbaked: re-bake re-enabled');
+      broadcast({ type: 'baked', baked: false });
     } else if (msg.type === 'reset-scene') {
       // Return to a neutral "receive" state for the next scene (D33/D34).
       const t = state.bridge.playhead || 0;
       for (const [id] of state.objects) {
         sceneModel.setSegments(id, [{ t, status: 'dynamic', offset: { x: 0.5, y: 0.5, z: 0.5 } }]);
       }
+      sceneModel.setBaked(false);
       sceneModel.save();
       syncSceneConfigToVst();
       log('scene reset');
       broadcast({ type: 'scene-reset' });
+      broadcast({ type: 'baked', baked: false });
       broadcastPreview();
     }
   });
