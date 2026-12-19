@@ -143,6 +143,14 @@ end
 -- TEMP DEBUG: dump pan/width envelope raw values + normalized orientation paths.
 local function debug_dump_listener(l)
   reaper.ShowConsoleMsg("[dearvr debug] === listener orientation ===\n")
+  reaper.ShowConsoleMsg("[dearvr debug] listener track = '" .. tostring(l.label) .. "'\n")
+  local ntracks = reaper.CountTracks(0)
+  for ti = 0, ntracks - 1 do
+    local tr = reaper.GetTrack(0, ti)
+    local _, tname = reaper.GetTrackName(tr, "")
+    local tpan = reaper.GetMediaTrackInfo_Value(tr, "D_PAN")
+    reaper.ShowConsoleMsg(string.format("[dearvr debug]   track[%d] '%s' D_PAN=%.4f\n", ti, tname, tpan or 0))
+  end
   local cur_pan = reaper.GetMediaTrackInfo_Value(l.track, "D_PAN")
   reaper.ShowConsoleMsg(string.format("[dearvr debug] D_PAN (current knob) = %.4f\n", cur_pan or 0))
   local pan_env = reaper.GetTrackEnvelope(l.track, 1)
