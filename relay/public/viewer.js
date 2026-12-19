@@ -22,10 +22,9 @@ const DISPLAYS = ['human', 'ball', 'x'];
 const DISTANCE_SCALE = 30;            // meters per normalized unit (label = distance * scale)
 const RING_DISTANCES = [0.1, 0.25, 0.4, 0.5]; // normalized distances for concentric rings
 const BLOOM_THRESHOLD = 0.9;          // luminance above which pixels bloom
-const BLOOM_STRENGTH = 1.0;
+const BLOOM_STRENGTH = 0.15;
 const BLOOM_RADIUS = 0.5;
-const SELECT_EMISSIVE = 0x4da3ff;     // selection glow color (accent)
-const SELECT_EMISSIVE_INTENSITY = 3.0;
+const SELECT_EMISSIVE_INTENSITY = 3.0; // boost so the pawn-colored emissive blooms
 const HOVER_EMISSIVE = 0x335588;      // subtle hover highlight
 
 // ---------------------------------------------------------------------------
@@ -334,7 +333,7 @@ function applyHighlight(obj) {
   for (const m of obj.materials) {
     if (m.emissive !== undefined) {
       if (isSel) {
-        m.emissive.setHex(SELECT_EMISSIVE);
+        m.emissive.copy(obj.color); // glow matches the pawn color
         m.emissiveIntensity = SELECT_EMISSIVE_INTENSITY;
       } else if (isHover) {
         m.emissive.setHex(HOVER_EMISSIVE);
@@ -344,7 +343,7 @@ function applyHighlight(obj) {
         m.emissiveIntensity = 0;
       }
     } else if (m.isSpriteMaterial) {
-      if (isSel) m.color.setHex(SELECT_EMISSIVE).multiplyScalar(SELECT_EMISSIVE_INTENSITY);
+      if (isSel) m.color.copy(obj.color).multiplyScalar(SELECT_EMISSIVE_INTENSITY);
       else m.color.copy(obj.color);
     }
   }
