@@ -303,6 +303,7 @@ shows the time and unwinds trails on discontinuity.
 | D51 | Listener bake reset     | After baking, zero the listener's position (X/Y/Z -> 0.5), pan (-> center = yaw 0), and width (-> center = pitch 0) over the baked span | The baked objects carry the relative motion; the scene plays from origin | Interview | 2026-12-19 |
 | D52 | Bake sampling + shape   | The transform R⁻¹·(w − P) is dense-sampled every 50 ms across the listener's active span, then simplified with error-bounded RDP (keep a point only where the curve deviates > ~3 cm); writeback inserts points with **linear** shape (0) | R⁻¹·(w−P) is nonlinear while the listener moves AND rotates, so keyframe-only sampling + Reaper interpolation is wrong; linear shape avoids square/hold stepping | Red Team | 2026-12-19 |
 | D53 | Static object world pos | A track with no X/Y/Z automation reads its world position from the live dearVR knob (TrackFX_GetParamNormalized), never the origin 0.5/0.5/0.5 | Static ambience has no envelope; the origin fallback baked every un-automated fixed object to the origin | Red Team | 2026-12-19 |
+| D54 | Bake replaces lanes     | writeback.lua deletes existing X/Y/Z automation over the bake span (DeleteEnvelopePointRange) before inserting baked points — never appends | Appending interleaves the authored world path with the baked (listener-relative) points, producing jumps and saw-waves | Red Team | 2026-12-19 |
 
 ---
 

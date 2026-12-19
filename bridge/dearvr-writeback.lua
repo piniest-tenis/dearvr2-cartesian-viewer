@@ -88,7 +88,7 @@ local function reset_listener(info)
   reset_env_range(reaper.GetFXEnvelope(tr, fx, 4, true), t0, t1, 0.5)
   reset_env_range(reaper.GetFXEnvelope(tr, fx, 5, true), t0, t1, 0.5)
   reset_env_range(reaper.GetFXEnvelope(tr, fx, 6, true), t0, t1, 0.5)
-  reset_env_range(reaper.GetTrackEnvelope(tr, 1), t0, t1, 0) -- pan -> center (yaw 0)
+  reset_env_range(reaper.GetTrackEnvelopeByName(tr, "Pan") or reaper.GetTrackEnvelope(tr, 0), t0, t1, 0) -- pan -> center (yaw 0)
   reset_env_range(reaper.GetTrackEnvelopeByName(tr, "Width") or reaper.GetTrackEnvelope(tr, 2), t0, t1, 0) -- width -> center (pitch 0)
 end
 
@@ -108,6 +108,13 @@ local function apply_bake(cmd)
     reaper.ShowConsoleMsg("dearVR writeback: aborting — transport must be stopped\n")
     return false
   end
+
+  -- Bake span: existing automation on the X/Y/Z lanes is cleared within this
+  -- range before the baked points are written, so the bake REPLACES the authored
+  -- world path instead of interleaving with it (which produced jumps/steps).
+  local listener = payload.listener or {}
+  local span_t0 = tonumber(listener.t0)
+  local span_t1 = tonumber(listener.t1)
 
   -- Pre-validate every object (track, FX, param names), force Cartesian.
   local plan = {}
@@ -140,7 +147,8 @@ local function apply_bake(cmd)
       reaper.ShowConsoleMsg("dearVR writeback: could not get envelopes for " .. id .. "\n")
       return false
     end
-    plan[#plan + 1] = { id = id, envX = envX, envY = envY, envZ = envZ, points = points }
+    plan[#plan + 1] = { id = id, envX = envX, envY = envY, envZ = envZ, points = points,
+      t0 = span_t0, t1 = span_t1 }
   end
 
   -- Apply (single undo step; always closed even on error).
@@ -149,6 +157,23 @@ local function apply_bake(cmd)
 
   local ok = xpcall(function()
     for _, p in ipairs(plan) do
+      -- Replace, don't append: clear the lane over the bake span first. Fall back
+      -- to the object's own point extent when no listener span was provided.
+      local t0, t1 = p.t0, p.t1
+      if not t0 or not t1 then
+        for _, pt in ipairs(p.points) do
+          local t = tonumber(pt.t)
+          if t then
+            if not t0 or t < t0 then t0 = t end
+            if not t1 or t > t1 then t1 = t end
+          end
+        end
+      end
+      if t0 and t1 and t1 > t0 then
+        reaper.DeleteEnvelopePointRange(p.envX, t0, t1)
+        reaper.DeleteEnvelopePointRange(p.envY, t0, t1)
+        reaper.DeleteEnvelopePointRange(p.envZ, t0, t1)
+      end
       for _, pt in ipairs(p.points) do
         local t = tonumber(pt.t)
         local x, y, z = tonumber(pt.x), tonumber(pt.y), tonumber(pt.z)
