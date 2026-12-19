@@ -84,7 +84,7 @@ Per-object status, assigned in the viewer (click objects to multi-select, then s
 - The listener path is **authored on the Listener track** (its dearVR X/Y/Z automation). There is no
   "listener follows an object" mode — the listener is the source of motion, and objects bind to it.
 - **Orientation** is authored on the listener track: **pan** = yaw (0-1, 0.5 = forward) and
-  **volume** = pitch (0-1, 0.5 = level). The viewer cone reflects it. Facing is not set in the viewer.
+  **width** = pitch (0-1, 0.5 = level). The viewer cone reflects it. Facing is not set in the viewer.
 - **Group/centroid tracking is removed** — objects never drive the listener.
 
 ### Listener track
@@ -298,9 +298,9 @@ shows the time and unwinds trails on discontinuity.
 | D46 | Default status          | New objects default to **dynamic** (dearVR automation is the source of truth)                           | Fixed/tracked require an explicit capture action                              | Interview | 2026-12-18 |
 | D47 | Tracked offset capture  | "Tracked" auto-captures the object's current listener-relative position (its dearVR) as the offset     | Lock it where it already is, then move it with the listener                   | Interview | 2026-12-18 |
 | D48 | Fixed = live world path | A fixed object's world path is its LIVE dearVR envelope; NO capture/snapshot — tracked live in the viewer | Fixed objects move in the world and must stay live-tracked while authoring | Interview | 2026-12-18 |
-| D49 | Listener orientation    | Yaw is authored on the listener track's PAN envelope, pitch on its VOLUME envelope (both 0-1, 0.5 = neutral); the viewer cone reflects it | The listener is a camera: aim it via automation and see it in the viewer | Interview | 2026-12-19 |
+| D49 | Listener orientation    | Yaw is authored on the listener track's PAN envelope, pitch on its WIDTH envelope (both 0-1, 0.5 = neutral); the viewer cone reflects it | The listener is a camera: aim it via automation and see it in the viewer | Interview | 2026-12-19 |
 | D50 | Re-bake safeguard       | After a bake, `project.baked` blocks a second Apply until the user undoes (Ctrl-Z) and clicks "I've undone" (`mark-unbaked`), or starts a New Scene | A live world path means a second bake without undo would read baked (listener-relative) output as world and double-transform | Interview | 2026-12-19 |
-| D51 | Listener bake reset     | After baking, zero the listener's position (X/Y/Z -> 0.5), pan (-> center = yaw 0), and volume (-> level = pitch 0) over the baked span | The baked objects carry the relative motion; the scene plays from origin | Interview | 2026-12-19 |
+| D51 | Listener bake reset     | After baking, zero the listener's position (X/Y/Z -> 0.5), pan (-> center = yaw 0), and width (-> center = pitch 0) over the baked span | The baked objects carry the relative motion; the scene plays from origin | Interview | 2026-12-19 |
 
 ---
 

@@ -106,11 +106,10 @@ local function read_track_path(track, fx)
 end
 
 -- Listener orientation is automated on the listener track:
---   * pan  (envelope 1) -> YAW   0-1, 0.5 = center (forward)
---   * vol  (envelope 0) -> PITCH 0-1, 0.5 = level
--- The listener has no audio, so pan/volume are free for this.
--- Volume envelopes use fader scaling: ScaleToEnvelopeMode converts the raw
--- point value to the 0-1000 fader scale; divide by 1000 to normalize to 0-1.
+--   * pan   (envelope 1) -> YAW   0-1, 0.5 = center (forward)
+--   * width (envelope 2) -> PITCH 0-1, 0.5 = level
+-- The listener has no audio, so pan/width are free for this. Both are linear
+-- (-1..+1), so normalize with (raw + 1) / 2 (unlike the logarithmic volume).
 local function read_yaw_path(track)
   local env = reaper.GetTrackEnvelope(track, 1)  -- 1 = pan envelope
   local pts = env_points(env)
@@ -127,13 +126,11 @@ local function read_yaw_path(track)
 end
 
 local function read_pitch_path(track)
-  local env = reaper.GetTrackEnvelope(track, 0)  -- 0 = volume envelope
-  local scaling = env and reaper.GetEnvelopeScalingMode(env) or 1
+  local env = reaper.GetTrackEnvelopeByName(track, "Width") or reaper.GetTrackEnvelope(track, 2)
   local pts = env_points(env)
   local path = {}
   for _, p in ipairs(pts) do
-    local fader = reaper.ScaleToEnvelopeMode(scaling, p.v)
-    local norm = fader / 1000.0
+    local norm = (p.v + 1.0) / 2.0  -- width raw -1..+1 -> 0..1
     if norm < 0 then norm = 0 elseif norm > 1 then norm = 1 end
     path[#path + 1] = { t = fmt(p.t), v = fmt(norm) }
   end
