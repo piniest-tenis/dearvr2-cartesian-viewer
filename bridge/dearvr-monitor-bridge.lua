@@ -119,11 +119,13 @@ local function item_speaking(track, playhead)
       if playhead >= pos and playhead < pos + len then
         local take = reaper.GetActiveTake(item)
         if take then
+          -- GetMediaItemTake_Peaks reads SOURCE-relative time, so account for the
+          -- take's start offset (trimmed/offset items read the right window).
+          local offs = reaper.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS") or 0
+          local starttime = offs + (playhead - pos) - 0.25
+          if starttime < offs then starttime = offs end
           local ok, peak = pcall(function()
             local peakrate = 200
-            local rel = playhead - pos
-            local starttime = rel - 0.25
-            if starttime < 0 then starttime = 0 end
             local num = 100
             local buf = reaper.new_array(num)
             local ret = reaper.GetMediaItemTake_Peaks(take, peakrate, starttime, 1, num, 0, buf)
@@ -140,6 +142,74 @@ local function item_speaking(track, playhead)
         end
       end
     end
+  end
+  return 0
+end
+
+-- A track "speaks" when its own media is audible under the playhead, OR when
+-- audio routed INTO it does: folder children, and tracks sending to it (a bus).
+-- Item peaks are memoized per refresh (keyed by track GUID) so a bus subtree is
+-- only read once even if several dearVR instances share it.
+local speak_cache = {}
+local function clear_speak_cache()
+  speak_cache = {}
+end
+
+local function item_speaking_cached(track, playhead)
+  local guid = reaper.GetTrackGUID(track)
+  if speak_cache[guid] ~= nil then return speak_cache[guid] end
+  local v = item_speaking(track, playhead)
+  speak_cache[guid] = v
+  return v
+end
+
+-- parent GUID -> { child track, ... }, rebuilt on each rescan.
+local children_map = {}
+local function build_children_map()
+  local map = {}
+  local n = reaper.CountTracks(0)
+  for i = 0, n - 1 do
+    local tr = reaper.GetTrack(0, i)
+    local parent = reaper.GetParentTrack(tr)
+    if parent then
+      local pg = reaper.GetTrackGUID(parent)
+      if not map[pg] then map[pg] = {} end
+      map[pg][#map[pg] + 1] = tr
+    end
+  end
+  return map
+end
+
+-- Tracks whose audio routes INTO `track`: folder children + sends (receives).
+local function incoming_sources(track)
+  local srcs = {}
+  local tg = reaper.GetTrackGUID(track)
+  for _, child in ipairs(children_map[tg] or {}) do
+    srcs[#srcs + 1] = child
+  end
+  local nrecv = reaper.GetTrackNumSends(track, -1)  -- -1 = receives
+  if nrecv and nrecv > 0 then
+    for i = 0, nrecv - 1 do
+      local src = reaper.GetTrackSendInfo_Value(track, -1, i, "P_SRCTRACK")
+      if src and reaper.ValidatePtr2(0, src, "MediaTrack*") and src ~= track then
+        srcs[#srcs + 1] = src
+      end
+    end
+  end
+  return srcs
+end
+
+-- Whether audible audio reaches `track` now: its own media, or transitively any
+-- track that routes into it. `visited` (GUIDs) guards against routing cycles.
+local function track_speaking(track, playhead, visited)
+  if not track or not reaper.ValidatePtr2(0, track, "MediaTrack*") then return 0 end
+  visited = visited or {}
+  local guid = reaper.GetTrackGUID(track)
+  if visited[guid] then return 0 end
+  visited[guid] = true
+  if item_speaking_cached(track, playhead) == 1 then return 1 end
+  for _, src in ipairs(incoming_sources(track)) do
+    if track_speaking(src, playhead, visited) == 1 then return 1 end
   end
   return 0
 end
@@ -192,6 +262,7 @@ local function discover()
     -- precompute the static JSON prefix (label/id change only on rescan)
     inst.json = '{"id":"' .. inst.id .. '","label":"' .. json_escape(inst.label) .. '","mode":'
   end
+  children_map = build_children_map()
   return found
 end
 
@@ -289,13 +360,15 @@ local function tick()
       poll_command()
     end
 
-    -- Refresh per-object "speaking" flags (media amplitude under the playhead).
+    -- Refresh per-object "speaking" flags (media amplitude under the playhead,
+    -- including audio routed in via sends / folder children).
     local playhead = reaper.GetPlayPosition()
     if now - last_speaking_refresh >= HEARTBEAT_SEC then
       last_speaking_refresh = now
+      clear_speak_cache()
       for _, inst in ipairs(instances) do
         if reaper.ValidatePtr2(0, inst.track, "MediaTrack*") then
-          speaking[inst.id] = item_speaking(inst.track, playhead)
+          speaking[inst.id] = track_speaking(inst.track, playhead)
         else
           speaking[inst.id] = 0
         end
