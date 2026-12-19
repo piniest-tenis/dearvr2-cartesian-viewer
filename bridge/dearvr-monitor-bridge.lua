@@ -140,64 +140,6 @@ local function read_pitch_path(track)
   return path
 end
 
--- TEMP DEBUG: dump pan/width envelope raw values + normalized orientation paths.
-local function debug_dump_listener(l)
-  reaper.ShowConsoleMsg("[dearvr debug] === listener orientation ===\n")
-  reaper.ShowConsoleMsg("[dearvr debug] listener track = '" .. tostring(l.label) .. "'\n")
-  local pmode = reaper.GetMediaTrackInfo_Value(l.track, "I_PANMODE")
-  local nchan = reaper.GetMediaTrackInfo_Value(l.track, "I_NCHAN")
-  local dl = reaper.GetMediaTrackInfo_Value(l.track, "D_DUALPANL")
-  local dr = reaper.GetMediaTrackInfo_Value(l.track, "D_DUALPANR")
-  reaper.ShowConsoleMsg(string.format("[dearvr debug] listener I_PANMODE=%s I_NCHAN=%s DUALPANL=%s DUALPANR=%s\n",
-    tostring(pmode), tostring(nchan), tostring(dl), tostring(dr)))
-  for ei = 0, 6 do
-    local env = reaper.GetTrackEnvelope(l.track, ei)
-    if env then
-      local _, envname = reaper.GetEnvelopeName(env, "")
-      reaper.ShowConsoleMsg(string.format("[dearvr debug]   env[%d] = '%s'\n", ei, tostring(envname)))
-    else
-      reaper.ShowConsoleMsg(string.format("[dearvr debug]   env[%d] = nil\n", ei))
-    end
-  end
-  local ntracks = reaper.CountTracks(0)
-  for ti = 0, ntracks - 1 do
-    local tr = reaper.GetTrack(0, ti)
-    local _, tname = reaper.GetTrackName(tr, "")
-    local tpan = reaper.GetMediaTrackInfo_Value(tr, "D_PAN")
-    reaper.ShowConsoleMsg(string.format("[dearvr debug]   track[%d] '%s' D_PAN=%.4f\n", ti, tname, tpan or 0))
-  end
-  local cur_pan = reaper.GetMediaTrackInfo_Value(l.track, "D_PAN")
-  reaper.ShowConsoleMsg(string.format("[dearvr debug] D_PAN (current knob) = %.4f\n", cur_pan or 0))
-  local pan_env = reaper.GetTrackEnvelopeByName(l.track, "Pan") or reaper.GetTrackEnvelope(l.track, 1)
-  if pan_env then
-    local n = reaper.CountEnvelopePoints(pan_env)
-    reaper.ShowConsoleMsg("[dearvr debug] PAN env points=" .. n .. "\n")
-    for i = 0, n - 1 do
-      local ret, t, v = reaper.GetEnvelopePoint(pan_env, i)
-      if ret then reaper.ShowConsoleMsg(string.format("[dearvr debug]   pan t=%.3f raw=%.4f norm=%.4f\n", t, v, (v + 1.0) / 2.0)) end
-    end
-  else
-    reaper.ShowConsoleMsg("[dearvr debug] PAN env = nil\n")
-  end
-  local w_env = reaper.GetTrackEnvelopeByName(l.track, "Width") or reaper.GetTrackEnvelope(l.track, 2)
-  if w_env then
-    local n = reaper.CountEnvelopePoints(w_env)
-    reaper.ShowConsoleMsg("[dearvr debug] WIDTH env points=" .. n .. "\n")
-    for i = 0, n - 1 do
-      local ret, t, v = reaper.GetEnvelopePoint(w_env, i)
-      if ret then reaper.ShowConsoleMsg(string.format("[dearvr debug]   width t=%.3f raw=%.4f norm=%.4f\n", t, v, (v + 1.0) / 2.0)) end
-    end
-  else
-    reaper.ShowConsoleMsg("[dearvr debug] WIDTH env = nil\n")
-  end
-  reaper.ShowConsoleMsg("[dearvr debug] yawPath: ")
-  for _, k in ipairs(l.yawPath or {}) do reaper.ShowConsoleMsg(string.format("(t=%s v=%s) ", tostring(k.t), tostring(k.v))) end
-  reaper.ShowConsoleMsg("\n")
-  reaper.ShowConsoleMsg("[dearvr debug] pitchPath: ")
-  for _, k in ipairs(l.pitchPath or {}) do reaper.ShowConsoleMsg(string.format("(t=%s v=%s) ", tostring(k.t), tostring(k.v))) end
-  reaper.ShowConsoleMsg("\n")
-end
-
 -- Returns 1 when the track's live meter peak exceeds -40 dBFS. Track_GetPeakInfo
 -- reads the track's actual output level — its own media plus anything routed in
 -- (folder children, receives/sends) — so this covers both direct items and busses.
@@ -254,7 +196,6 @@ local function discover()
     listener.path = read_track_path(listener.track, listener.fx)
     listener.yawPath = read_yaw_path(listener.track)
     listener.pitchPath = read_pitch_path(listener.track)
-    debug_dump_listener(listener)  -- TEMP DEBUG
   end
   -- Read each object's authored automation once per rescan (its world path, used
   -- when the object is captured as "fixed").
