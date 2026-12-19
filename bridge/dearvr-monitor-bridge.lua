@@ -144,6 +144,12 @@ end
 local function debug_dump_listener(l)
   reaper.ShowConsoleMsg("[dearvr debug] === listener orientation ===\n")
   reaper.ShowConsoleMsg("[dearvr debug] listener track = '" .. tostring(l.label) .. "'\n")
+  local pmode = reaper.GetMediaTrackInfo_Value(l.track, "I_PANMODE")
+  local nchan = reaper.GetMediaTrackInfo_Value(l.track, "I_NCHAN")
+  local dl = reaper.GetMediaTrackInfo_Value(l.track, "D_DUALPANL")
+  local dr = reaper.GetMediaTrackInfo_Value(l.track, "D_DUALPANR")
+  reaper.ShowConsoleMsg(string.format("[dearvr debug] listener I_PANMODE=%s I_NCHAN=%s DUALPANL=%s DUALPANR=%s\n",
+    tostring(pmode), tostring(nchan), tostring(dl), tostring(dr)))
   local ntracks = reaper.CountTracks(0)
   for ti = 0, ntracks - 1 do
     local tr = reaper.GetTrack(0, ti)
