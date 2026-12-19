@@ -43,6 +43,9 @@ class FileSource {
       if (data.playhead !== b.playhead) { b.playhead = data.playhead; playheadChanged = true; }
     }
 
+    if (data.timeSelStart !== undefined && Number.isFinite(data.timeSelStart)) b.timeSelStart = data.timeSelStart;
+    if (data.timeSelEnd !== undefined && Number.isFinite(data.timeSelEnd)) b.timeSelEnd = data.timeSelEnd;
+
     const objects = Array.isArray(data.objects) ? data.objects : [];
     b.objectCount = objects.length;
 

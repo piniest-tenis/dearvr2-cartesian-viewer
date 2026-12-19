@@ -330,8 +330,10 @@ local function tick()
 
     local ps = reaper.GetPlayState()
     local transport = (ps == 1 or ps == 5) and 1 or 0
+    local ts_start, ts_end = reaper.GetSet_LoopTimeRange2(0, false, false, 0, 0, false)
 
-    local parts = { '{"version":"0.1.0","transport":' .. transport .. ',"playhead":' .. fmt(playhead) .. ',"objects":[' }
+    local parts = { '{"version":"0.1.0","transport":' .. transport .. ',"playhead":' .. fmt(playhead) ..
+      ',"timeSelStart":' .. fmt(ts_start or 0) .. ',"timeSelEnd":' .. fmt(ts_end or 0) .. ',"objects":[' }
     local first = true
     for _, inst in ipairs(instances) do
       local valid = reaper.ValidatePtr2(0, inst.track, "MediaTrack*")

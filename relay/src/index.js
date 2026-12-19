@@ -229,8 +229,16 @@ wss.on('connection', (ws) => {
         for (const [id, o] of state.objects) {
           objectPaths[id] = (o.path && o.path.length) ? o.path : [{ t: 0, x: o.x, y: o.y, z: o.z }];
         }
-        const startTime = msg.fromPlayhead ? state.bridge.playhead : null;
-        const result = bake(sceneModel, listenerPath, objectPaths, yawPath, pitchPath, null, startTime);
+        const range = msg.range || 'full';
+        let startTime = null;
+        let endTime = null;
+        if (range === 'playhead') {
+          startTime = state.bridge.playhead;
+        } else if (range === 'time-selection') {
+          startTime = state.bridge.timeSelStart;
+          endTime = state.bridge.timeSelEnd;
+        }
+        const result = bake(sceneModel, listenerPath, objectPaths, yawPath, pitchPath, null, startTime, endTime);
         const objects = {};
         for (const [id, o] of Object.entries(result.objects)) {
           if (o.points && o.points.length) objects[id] = o.points;
@@ -239,8 +247,8 @@ wss.on('connection', (ws) => {
         // -> 0.5), pan -> center, volume -> level over the baked span.
         const listener = (state.listener && state.listener.id) ? { id: state.listener.id } : null;
         if (listener && listenerPath && listenerPath.length) {
-          listener.t0 = listenerPath[0].t;
-          listener.t1 = listenerPath[listenerPath.length - 1].t;
+          listener.t0 = (startTime !== null) ? startTime : listenerPath[0].t;
+          listener.t1 = (endTime !== null) ? endTime : listenerPath[listenerPath.length - 1].t;
         }
         const cmd = commandChannel.send('bake', { objects, listener });
         sceneModel.setBaked(true);

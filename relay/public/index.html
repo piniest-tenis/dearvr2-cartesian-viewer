@@ -57,7 +57,11 @@
     <label class="row">Offset X <input type="range" id="offset-x" min="0" max="1" step="0.01" value="0.5"></label>
     <label class="row">Offset Y <input type="range" id="offset-y" min="0" max="1" step="0.01" value="0.5"></label>
     <label class="row">Offset Z <input type="range" id="offset-z" min="0" max="1" step="0.01" value="0.5"></label>
-    <label class="row checkbox-row"><input type="checkbox" id="from-playhead"> Bake from playhead</label>
+    <label class="row">Bake <select id="bake-range">
+      <option value="full">full scene</option>
+      <option value="playhead">from playhead</option>
+      <option value="time-selection">time selection</option>
+    </select></label>
     <button id="apply-btn">Apply to Reaper</button>
     <button id="reset-btn">New Scene</button>
     <div id="bake-status" class="hint"></div>

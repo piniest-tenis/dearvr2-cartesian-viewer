@@ -655,7 +655,7 @@ offsetY.addEventListener('input', onOffsetChange);
 offsetZ.addEventListener('input', onOffsetChange);
 
 const applyBtn = document.getElementById('apply-btn');
-const fromPlayheadEl = document.getElementById('from-playhead');
+const bakeRangeEl = document.getElementById('bake-range');
 const bakeStatus = document.getElementById('bake-status');
 const unbakeBtn = document.getElementById('unbake-btn');
 const bakedWarning = document.getElementById('baked-warning');
@@ -668,7 +668,7 @@ function syncBaked() {
 }
 
 applyBtn.addEventListener('click', () => {
-  sendWs({ type: 'apply', fromPlayhead: fromPlayheadEl.checked });
+  sendWs({ type: 'apply', range: bakeRangeEl.value });
   bakeStatus.textContent = 'bake written — run dearvr-writeback.lua in Reaper';
 });
 

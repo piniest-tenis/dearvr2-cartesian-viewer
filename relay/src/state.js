@@ -17,7 +17,7 @@ class State {
     this.objects = new Map(); // stableId -> object
     this.listener = null;     // { id, label, x, y, z, path:[{t,x,y,z}...] } — the Listener marker track
     this.sceneConfig = null;  // { <trackGUID>: { status, offset } } — from the SceneCoordinator VST
-    this.bridge = { online: false, lastSeen: 0, transport: 0, playhead: 0, version: null, objectCount: 0 };
+    this.bridge = { online: false, lastSeen: 0, transport: 0, playhead: 0, timeSelStart: 0, timeSelEnd: 0, version: null, objectCount: 0 };
   }
 
   ensureObject(id) {

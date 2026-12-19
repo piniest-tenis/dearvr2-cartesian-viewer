@@ -148,23 +148,27 @@ function decimate(points, tol) {
 //               fixed object's world path; read from Reaper at bake time).
 // yawPath:      [{t,v}...] — the listener's yaw (0-1, from its pan envelope).
 // pitchPath:    [{t,v}...] — the listener's pitch (0-1, from its volume envelope).
-// startTime: when set, the bake only writes from this time forward (the listener
-// path and world grid are truncated to t >= startTime; earlier automation is left
-// untouched in the project).
-function bake(sceneModel, listenerPath, objectPaths, yawPath, pitchPath, tolerance, startTime) {
+// startTime/endTime: when set, the bake only writes within [startTime, endTime]
+// (the listener path and world grid are truncated accordingly; automation
+// outside that range is left untouched).
+function bake(sceneModel, listenerPath, objectPaths, yawPath, pitchPath, tolerance, startTime, endTime) {
   const tol = tolerance || TOLERANCE;
   const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
+  const et = (endTime === undefined || endTime === null || Number.isNaN(endTime)) ? null : endTime;
   let path = listenerPath || null;
-  if (path && st !== null) path = path.filter((k) => k.t >= st - 1e-9);
+  if (path) {
+    path = path.filter((k) => (st === null || k.t >= st - 1e-9) && (et === null || k.t <= et + 1e-9));
+  }
   const objects = {};
   for (const [id, obj] of Object.entries(sceneModel.data.objects)) {
-    objects[id] = bakeObject(sceneModel, id, obj, path, objectPaths, yawPath, pitchPath, tol, st);
+    objects[id] = bakeObject(sceneModel, id, obj, path, objectPaths, yawPath, pitchPath, tol, st, et);
   }
   return { listenerPath: path || null, objects };
 }
 
-function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, yawPath, pitchPath, tol, startTime) {
+function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, yawPath, pitchPath, tol, startTime, endTime) {
   const st = (startTime === undefined || startTime === null || Number.isNaN(startTime)) ? null : startTime;
+  const et = (endTime === undefined || endTime === null || Number.isNaN(endTime)) ? null : endTime;
   const status = (obj && obj.status) || 'dynamic';
   const raw = [];
 
@@ -181,7 +185,7 @@ function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, yawPath, pit
       if (!listenerPath || listenerPath.length === 0) {
         // identity transform (no listener motion): dearVR = world.
         for (const k of world) {
-          if (st === null || k.t >= st - 1e-9) raw.push({ t: k.t, x: k.x, y: k.y, z: k.z });
+          if ((st === null || k.t >= st - 1e-9) && (et === null || k.t <= et + 1e-9)) raw.push({ t: k.t, x: k.x, y: k.y, z: k.z });
         }
         if (raw.length === 0 && st !== null) {
           const w0 = samplePath(world, st);
@@ -191,8 +195,9 @@ function bakeObject(sceneModel, id, obj, listenerPath, objectPaths, yawPath, pit
         // Time grid over the world + listener keyframes (from startTime onward).
         const times = new Set();
         if (st !== null) times.add(st);
-        world.forEach((k) => { if (st === null || k.t >= st - 1e-9) times.add(k.t); });
-        listenerPath.forEach((k) => { if (st === null || k.t >= st - 1e-9) times.add(k.t); });
+        if (et !== null) times.add(et);
+        world.forEach((k) => { if ((st === null || k.t >= st - 1e-9) && (et === null || k.t <= et + 1e-9)) times.add(k.t); });
+        listenerPath.forEach((k) => { if ((st === null || k.t >= st - 1e-9) && (et === null || k.t <= et + 1e-9)) times.add(k.t); });
         const grid = [...times].sort((a, b) => a - b);
 
         for (const t of grid) {
