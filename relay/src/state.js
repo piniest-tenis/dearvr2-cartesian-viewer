@@ -97,6 +97,10 @@ class State {
     if (patch.display !== undefined) o.display = patch.display;
   }
 
+  removeObject(id) {
+    this.objects.delete(id);
+  }
+
   snapshot() {
     const objects = {};
     for (const [id, o] of this.objects) {

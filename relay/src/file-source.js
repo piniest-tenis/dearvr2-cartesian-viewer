@@ -11,6 +11,7 @@ class FileSource {
     this.filePath = filePath;
     this.state = state;
     this.lastMtimeMs = 0;
+    this.knownIds = null; // Set of object ids reported on the previous poll
   }
 
   // Returns { changed: [ids], transportChanged: bool } on a fresh read, or null when unchanged.
@@ -107,15 +108,25 @@ class FileSource {
       this.state.sceneConfig = null;
     }
 
-    // Objects no longer in the file -> mark stale.
-    for (const id of this.state.objects.keys()) {
-      if (!seen.has(id)) {
-        const o = this.state.objects.get(id);
-        if (o.alive) o.alive = false; // staleness loop flips `stale` + broadcasts
+    // Detect object-set changes: the bridge writes the full instance set on every
+    // write, so an id appearing/disappearing means a track (or dearVR instance)
+    // was added or removed from the project. The first poll also counts as a
+    // change so an early-connected viewer gets populated.
+    let objectsChanged = this.knownIds === null || this.knownIds.size !== seen.size;
+    if (!objectsChanged) {
+      for (const id of seen) {
+        if (!this.knownIds.has(id)) { objectsChanged = true; break; }
       }
     }
+    this.knownIds = new Set(seen);
 
-    return { changed, transportChanged, playheadChanged };
+    // Objects no longer reported -> remove (the bridge reports the full set each
+    // write, so absence means the track/instance was removed from the project).
+    for (const id of this.state.objects.keys()) {
+      if (!seen.has(id)) this.state.removeObject(id);
+    }
+
+    return { changed, transportChanged, playheadChanged, objectsChanged };
   }
 }
 

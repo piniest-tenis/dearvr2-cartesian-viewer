@@ -327,6 +327,12 @@ setInterval(() => {
   const r = fileSource.poll();
   if (!r) return;
   for (const id of r.changed) queueUpdate(id);
+  if (r.objectsChanged) {
+    // A track/dearVR instance was added or removed: resend the full snapshot so
+    // the viewer adds/removes the pawn immediately (position updates alone can't
+    // introduce a brand-new object).
+    broadcast({ type: 'snapshot', ...sceneSnapshot() });
+  }
   if (r.transportChanged || r.playheadChanged) {
     broadcast({ type: 'bridge', online: state.bridge.online, transport: state.bridge.transport, playhead: state.bridge.playhead });
   }
