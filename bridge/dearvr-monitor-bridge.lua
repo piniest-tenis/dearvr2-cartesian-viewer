@@ -119,6 +119,15 @@ local function track_speaking(track)
   return (maxp > SPEAK_THRESHOLD) and 1 or 0
 end
 
+-- Track color as "#rrggbb", or nil when the track uses the default (theme) color.
+local function track_color_hex(tr)
+  local c = reaper.GetTrackColor(tr)
+  if not c or c == 0 then return nil end
+  local r, g, b = reaper.ColorFromNative(c)
+  r = math.floor(r or 0); g = math.floor(g or 0); b = math.floor(b or 0)
+  return string.format("#%02x%02x%02x", r, g, b)
+end
+
 ------------------------------------------------------------------ discovery
 local instances = {}               -- { track, fx, id, label, json }
 local listener = nil               -- { track, fx, id, label, path } (the "Listener" marker track)
@@ -141,7 +150,7 @@ local function discover()
           found_listener = { track = tr, fx = fx, id = id, label = label }
         else
           if label == "" then label = "[Track " .. (i + 1) .. "]" end
-          found[#found + 1] = { track = tr, fx = fx, id = id, label = label }
+          found[#found + 1] = { track = tr, fx = fx, id = id, label = label, color = track_color_hex(tr) }
         end
       end
     end
@@ -164,8 +173,12 @@ local function discover()
       seen[inst.label] = (seen[inst.label] or 0) + 1
       inst.label = inst.label .. " #" .. seen[inst.label]
     end
-    -- precompute the static JSON prefix (label/id change only on rescan)
-    inst.json = '{"id":"' .. inst.id .. '","label":"' .. json_escape(inst.label) .. '","mode":'
+    -- precompute the static JSON prefix (label/id/color change only on rescan)
+    inst.json = '{"id":"' .. inst.id .. '","label":"' .. json_escape(inst.label) .. '"'
+    if inst.color then
+      inst.json = inst.json .. ',"color":"' .. inst.color .. '"'
+    end
+    inst.json = inst.json .. ',"mode":'
   end
   return found
 end

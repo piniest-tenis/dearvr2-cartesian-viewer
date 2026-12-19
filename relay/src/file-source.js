@@ -47,11 +47,15 @@ class FileSource {
     b.objectCount = objects.length;
 
     const changed = [];
+    const colorChanged = [];
     const seen = new Set();
     for (const o of objects) {
       if (!o || !o.id) continue;
       seen.add(o.id);
       if (o.label !== undefined) this.state.setSourceLabel(o.id, String(o.label));
+      if (o.color !== undefined && this.state.setSourceColor(o.id, String(o.color))) {
+        colorChanged.push(o.id);
+      }
       const obj = this.state.objects.get(o.id);
       if (obj && o.mode !== undefined) obj.mode = sanitizeInt(o.mode, 0);
       const ok = this.state.update(o.id, o.x, o.y, o.z, o.seq, o.alive === undefined ? 1 : sanitizeInt(o.alive, 1), o.width);
@@ -126,7 +130,7 @@ class FileSource {
       if (!seen.has(id)) this.state.removeObject(id);
     }
 
-    return { changed, transportChanged, playheadChanged, objectsChanged };
+    return { changed, colorChanged, transportChanged, playheadChanged, objectsChanged };
   }
 }
 

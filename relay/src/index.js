@@ -327,6 +327,10 @@ setInterval(() => {
   const r = fileSource.poll();
   if (!r) return;
   for (const id of r.changed) queueUpdate(id);
+  for (const id of (r.colorChanged || [])) {
+    const o = state.objects.get(id);
+    if (o) broadcast({ type: 'object', id, color: o.color });
+  }
   if (r.objectsChanged) {
     // A track/dearVR instance was added or removed: resend the full snapshot so
     // the viewer adds/removes the pawn immediately (position updates alone can't

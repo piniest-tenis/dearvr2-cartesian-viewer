@@ -29,6 +29,7 @@ class State {
         sourceLabel: src,
         label: ov.label || src,
         color: ov.color || autoColor(this.objects.size),
+        sourceColor: null,
         hidden: !!ov.hidden,
         display: ov.display || 'ball', // 'human' | 'ball' | 'x'
         mode: 0, // Coordinate System flag
@@ -53,6 +54,20 @@ class State {
     const ov = this.config.getOverride(id);
     if (!ov || !ov.label) o.label = label;
     return o.label;
+  }
+
+  // Bridge-provided track color (Reaper track color as "#rrggbb"). Returns true
+  // when the effective color changed (so the relay can push a color update).
+  setSourceColor(id, color) {
+    const o = this.ensureObject(id);
+    o.sourceColor = color || null;
+    const ov = this.config.getOverride(id);
+    let eff = o.color;
+    if (ov && ov.color) eff = ov.color;
+    else if (color) eff = color;
+    const changed = eff !== o.color;
+    o.color = eff;
+    return changed;
   }
 
   // Returns true when the position (or width) changed and should be broadcast.
