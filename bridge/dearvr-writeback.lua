@@ -74,7 +74,7 @@ local function reset_env_range(env, t0, t1, value)
   reaper.Envelope_SortPoints(env)
 end
 
--- Zero the listener back to center (position -> 0.5, volume -> -60 dB = facing 0)
+-- Zero the listener back to center (position -> 0.5, volume -> fader bottom = facing 0)
 -- over the baked span, so the scene plays from origin.
 local function reset_listener(info)
   if not info or not info.id then return end
@@ -88,7 +88,7 @@ local function reset_listener(info)
   reset_env_range(reaper.GetFXEnvelope(tr, fx, 4, true), t0, t1, 0.5)
   reset_env_range(reaper.GetFXEnvelope(tr, fx, 5, true), t0, t1, 0.5)
   reset_env_range(reaper.GetFXEnvelope(tr, fx, 6, true), t0, t1, 0.5)
-  reset_env_range(reaper.GetTrackEnvelope(tr, 0), t0, t1, -60)
+  reset_env_range(reaper.GetTrackEnvelope(tr, 0), t0, t1, reaper.ScaleFromEnvelopeMode(1, 0))
 end
 
 -- ---------- bake ----------

@@ -107,18 +107,18 @@ end
 
 -- Listener facing = the listener track's VOLUME envelope, normalized 0-1
 -- (0 = 0 deg, 1 = 360 deg yaw). The listener has no audio, so volume is free.
-local function db_to_norm(db)
-  local n = (db + 60) / 72
-  if n < 0 then return 0 elseif n > 1 then return 1 end
-  return n
-end
-
+-- Volume envelopes use fader scaling: ScaleToEnvelopeMode converts the raw
+-- point value to the 0-1000 fader scale; divide by 1000 to normalize to 0-1.
 local function read_facing_path(track)
   local env = reaper.GetTrackEnvelope(track, 0)  -- 0 = volume envelope
+  local scaling = env and reaper.GetEnvelopeScalingMode(env) or 1
   local pts = env_points(env)
   local path = {}
   for _, p in ipairs(pts) do
-    path[#path + 1] = { t = fmt(p.t), v = fmt(db_to_norm(p.v)) }
+    local fader = reaper.ScaleToEnvelopeMode(scaling, p.v)
+    local norm = fader / 1000.0
+    if norm < 0 then norm = 0 elseif norm > 1 then norm = 1 end
+    path[#path + 1] = { t = fmt(p.t), v = fmt(norm) }
   end
   if #path == 0 then
     path[#path + 1] = { t = fmt(0), v = fmt(0) }
