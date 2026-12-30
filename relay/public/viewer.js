@@ -15,6 +15,7 @@ const TRAIL_GLOW_AGE = 2; // seconds — glowing head of the trail
 const TRAIL_HEAD_OPACITY = 0.8; // opacity at the trail head (origin)
 const MARKER_R = 0.06;    // base ball radius (scaled by Stereo Width)
 const STALE_OPACITY = 0.35;
+const DIM_OPACITY = 0.15;  // non-matching pawns while the legend filter is active
 const WIDTH_SCALE_MIN = 0.55;
 const WIDTH_SCALE_MAX = 2.0;
 const DEFAULT_WIDTH = 0.13;
@@ -325,6 +326,14 @@ function setShapeOpacity(obj, opacity) {
   for (const m of obj.materials) { m.opacity = opacity; m.transparent = opacity < 1; }
 }
 
+// Recompute the pawn's opacity from its dimmed + stale flags (dim wins).
+function refreshOpacity(obj) {
+  let op = 1.0;
+  if (obj.dimmed) op = DIM_OPACITY;
+  else if (obj.stale) op = STALE_OPACITY;
+  setShapeOpacity(obj, op);
+}
+
 // Emissive-based selection glow (bloom) + subtle hover highlight. Materials that
 // can't emit ('x' sprite) are brightened past 1.0 instead, which blooms too.
 function applyHighlight(obj) {
@@ -362,14 +371,14 @@ function setObjectDisplay(obj, display) {
   obj.meshes = shape.meshes;
   obj.materials = shape.materials;
   obj.mesh.add(shape.group);
-  setShapeOpacity(obj, obj.stale ? STALE_OPACITY : 1.0);
+  refreshOpacity(obj);
   applyHighlight(obj);
 }
 
 function setStale(obj, stale) {
   if (obj.stale === stale) return;
   obj.stale = stale;
-  setShapeOpacity(obj, stale ? STALE_OPACITY : 1.0);
+  refreshOpacity(obj);
   obj.labelEl.classList.toggle('stale-label', stale);
   const it = legendItems.get(obj.id);
   if (it) it.li.classList.toggle('legend-stale', stale);
@@ -430,6 +439,7 @@ function addObject(id, data) {
     dearVR: { x: data.x, y: data.y, z: data.z },  // live dearVR (normalized)
     worldPos: null,                                // world position (normalized), from the relay
     stale: false,
+    dimmed: false,
     hidden: !!data.hidden,
     width: Number.isFinite(data.width) ? data.width : DEFAULT_WIDTH
   };
@@ -863,9 +873,12 @@ let filterTimer = null;
 
 function applyFilter() {
   const q = filterQuery.trim().toLowerCase();
-  for (const it of legendItems.values()) {
+  for (const [id, it] of legendItems) {
     const label = (it.name.textContent || '').toLowerCase();
-    it.li.classList.toggle('filtered-out', !!q && !label.includes(q));
+    const match = !q || label.includes(q);
+    it.li.classList.toggle('filtered-out', !match);
+    const obj = objects.get(id);
+    if (obj) { obj.dimmed = !match; refreshOpacity(obj); }
   }
 }
 
