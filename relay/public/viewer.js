@@ -722,6 +722,7 @@ function addLegendItem(id, data) {
   const name = document.createElement('span');
   name.className = 'name';
   name.textContent = data.label || id;
+  bindNameTooltip(name);
 
   const pos = document.createElement('span');
   pos.className = 'pos';
@@ -759,6 +760,7 @@ function addLegendItem(id, data) {
   li.addEventListener('click', () => selectObject(id));
   legendList.appendChild(li);
   legendItems.set(id, { li, toggle, swatch, name, pos, status, pick, btns });
+  applyFilter();
 }
 
 function updateLegendDisplay(id, display) {
@@ -792,6 +794,117 @@ function removeLegendItem(id) {
   const it = legendItems.get(id);
   if (it) { it.li.remove(); legendItems.delete(id); }
 }
+
+// ---------------------------------------------------------------------------
+// Legend: full-name tooltip (only when truncated, hover / tap)
+// ---------------------------------------------------------------------------
+const legendEl = document.getElementById('legend');
+const legendTooltip = document.createElement('div');
+legendTooltip.id = 'legend-tooltip';
+legendTooltip.setAttribute('role', 'tooltip');
+document.body.appendChild(legendTooltip);
+const isCoarsePointer = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+
+function nameOverflows(el) {
+  return el.scrollWidth > el.clientWidth + 1;
+}
+
+function positionTooltip(el) {
+  const r = el.getBoundingClientRect();
+  const tw = legendTooltip.offsetWidth;
+  const th = legendTooltip.offsetHeight;
+  let left = r.left - tw - 10;
+  if (left < 8) left = r.right + 10;
+  let top = r.top + (r.height - th) / 2;
+  top = Math.max(8, Math.min(window.innerHeight - th - 8, top));
+  legendTooltip.style.left = `${left}px`;
+  legendTooltip.style.top = `${top}px`;
+}
+
+function showNameTooltip(nameEl) {
+  if (!nameOverflows(nameEl)) return;
+  legendTooltip.textContent = nameEl.textContent;
+  legendTooltip.classList.add('visible');
+  positionTooltip(nameEl);
+}
+
+function hideNameTooltip() {
+  legendTooltip.classList.remove('visible');
+}
+
+function bindNameTooltip(nameEl) {
+  if (isCoarsePointer) {
+    // Mobile: tap to show, subsequent tap to hide.
+    nameEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (legendTooltip.classList.contains('visible') && legendTooltip.textContent === nameEl.textContent) {
+        hideNameTooltip();
+      } else {
+        showNameTooltip(nameEl);
+      }
+    });
+  } else {
+    nameEl.addEventListener('mouseenter', () => showNameTooltip(nameEl));
+    nameEl.addEventListener('mouseleave', hideNameTooltip);
+  }
+}
+
+// Hide the tooltip if the legend scrolls or the window scrolls under it.
+window.addEventListener('scroll', hideNameTooltip, true);
+
+// ---------------------------------------------------------------------------
+// Legend: text filter (debounced 300 ms)
+// ---------------------------------------------------------------------------
+const filterToggle = document.getElementById('filter-toggle');
+const filterInput = document.getElementById('filter-input');
+const legendFilter = document.getElementById('legend-filter');
+let filterQuery = '';
+let filterTimer = null;
+
+function applyFilter() {
+  const q = filterQuery.trim().toLowerCase();
+  for (const it of legendItems.values()) {
+    const label = (it.name.textContent || '').toLowerCase();
+    it.li.classList.toggle('filtered-out', !!q && !label.includes(q));
+  }
+}
+
+function closeFilter() {
+  legendFilter.classList.remove('open');
+  legendEl.classList.remove('filtering');
+  filterToggle.setAttribute('aria-expanded', 'false');
+}
+
+filterToggle.addEventListener('click', () => {
+  const open = legendFilter.classList.toggle('open');
+  legendEl.classList.toggle('filtering', open);
+  filterToggle.setAttribute('aria-expanded', String(open));
+  if (open) {
+    filterInput.focus();
+  } else {
+    filterInput.value = '';
+    filterQuery = '';
+    applyFilter();
+  }
+});
+
+filterInput.addEventListener('input', () => {
+  clearTimeout(filterTimer);
+  filterTimer = setTimeout(() => {
+    filterQuery = filterInput.value;
+    applyFilter();
+  }, 300);
+});
+
+filterInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeFilter();
+    filterInput.value = '';
+    filterQuery = '';
+    applyFilter();
+    filterInput.blur();
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Hover + readout
@@ -952,7 +1065,7 @@ function handleObject(m) {
   const it = legendItems.get(m.id);
   if (m.label !== undefined) {
     if (obj) obj.nameEl.textContent = m.label;
-    if (it) it.name.textContent = m.label;
+    if (it) { it.name.textContent = m.label; applyFilter(); }
   }
   if (m.color !== undefined) {
     const c = new THREE.Color(m.color);

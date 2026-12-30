@@ -38,7 +38,20 @@
   </div>
 
   <aside id="legend">
-    <h2>Objects</h2>
+    <div id="legend-header">
+      <h2>Objects</h2>
+      <div id="legend-filter">
+        <div id="filter-box">
+          <input id="filter-input" type="text" placeholder="Filter…" autocomplete="off" spellcheck="false" aria-label="Filter objects" />
+        </div>
+        <button id="filter-toggle" type="button" aria-label="Filter objects" title="Filter">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false">
+            <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"></circle>
+            <line x1="16.6" y1="16.6" x2="21" y2="21" stroke="currentColor" stroke-width="2" stroke-linecap="round"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
     <ul id="legend-list"></ul>
   </aside>
 
